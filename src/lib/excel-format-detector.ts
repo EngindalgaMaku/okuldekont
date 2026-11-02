@@ -47,7 +47,12 @@ export class ExcelFormatDetector {
         forceFormat === ExcelFormatType.EOKUL
           ? this.scoreEOkulFormat
           : this.scoreMESEMFormat;
-      const scoreResult = scoreFn.call(this, headerRow);
+      const scoreResult = scoreFn.call(
+        this,
+        headerRow,
+        rawData,
+        headerAnalysis.headerRow
+      );
       return {
         type: forceFormat,
         confidence: 1,
@@ -58,9 +63,16 @@ export class ExcelFormatDetector {
     }
 
     // Format-specific pattern matching
-    const eOkulScore = this.scoreEOkulFormat(headerRow);
-    const mesemScore = this.scoreMESEMFormat(headerRow);
-
+    const eOkulScore = this.scoreEOkulFormat(
+      headerRow,
+      rawData,
+      headerAnalysis.headerRow
+    );
+    const mesemScore = this.scoreMESEMFormat(
+      headerRow,
+      rawData,
+      headerAnalysis.headerRow
+    );
 
     if (mesemScore.score > eOkulScore.score && mesemScore.score >= 0.7) {
       return {
@@ -108,12 +120,21 @@ export class ExcelFormatDetector {
         );
         const rowStr = normalizedRow.join(" ");
 
-        // E-Okul pattern
-        if (rowStr.includes("tc kimlik") && rowStr.includes("adı soyadı")) {
+        // MESEM Bordro / Devlet Katkısı pattern (Öğrenci Maaş Tutarları ve Devlet Katkısı tablosu)
+        const hasMesemBordroKeywords =
+          (rowStr.includes("maaş tutarı") ||
+            rowStr.includes("alacağı maaş") ||
+            rowStr.includes("devlet katkısı")) &&
+          (rowStr.includes("unvan") ||
+            rowStr.includes("adı soyadı") ||
+            rowStr.includes("gün sayısı") ||
+            rowStr.includes("devamsızlık"));
+
+        if (hasMesemBordroKeywords) {
           return { headerRow: i };
         }
 
-        // MESEM pattern - more specific matching
+        // Standart MESEM pattern - more specific matching
         const hasClass = normalizedRow.some((cell) => cell.includes("sınıf"));
         const hasName = normalizedRow.some((cell) =>
           cell.includes("adı soyadı")
@@ -137,12 +158,9 @@ export class ExcelFormatDetector {
           return { headerRow: i };
         }
 
-        // Debug: Log potential header rows for analysis
-        if (
-          normalizedRow.some(
-            (cell) => cell.includes("sınıf") || cell.includes("öğrenci")
-          )
-        ) {
+        // E-Okul pattern
+        if (rowStr.includes("tc kimlik") && rowStr.includes("adı soyadı")) {
+          return { headerRow: i };
         }
       }
     }
@@ -153,11 +171,38 @@ export class ExcelFormatDetector {
   /**
    * E-Okul format uyumluluğunu skorlar
    */
-  private static scoreEOkulFormat(headerRow: any[]): {
+  private static scoreEOkulFormat(
+    headerRow: any[],
+    rawData?: any[],
+    headerRowIndex: number = 0
+  ): {
     score: number;
     matchedFields: string[];
     columnIndexes: Record<string, number>;
   } {
+    // Üst satırlarda veya başlıkta MESEM / Devlet Katkısı / Devamsızlık ibareleri varsa kesinlikle E-Okul değildir
+    const topRowsText = rawData
+      ? rawData
+          .slice(0, Math.min(headerRowIndex + 1, 10))
+          .map((r) => (Array.isArray(r) ? r.join(" ") : ""))
+          .join(" ")
+          .toLowerCase()
+      : "";
+
+    const headerStr = headerRow
+      .map((c) => (c ? String(c).toLowerCase().replace(/\n/g, " ") : ""))
+      .join(" ");
+
+    if (
+      topRowsText.includes("mesem") ||
+      topRowsText.includes("devlet katkısı") ||
+      headerStr.includes("devlet katkısı") ||
+      headerStr.includes("devamsızlık sayısı") ||
+      headerStr.includes("gün sayısı")
+    ) {
+      return { score: 0, matchedFields: [], columnIndexes: {} };
+    }
+
     const requiredFields = [
       { key: "tcNo", patterns: ["tc kimlik"], weight: 0.4 },
       { key: "studentName", patterns: ["adı soyadı"], weight: 0.3 },
@@ -169,36 +214,163 @@ export class ExcelFormatDetector {
   }
 
   /**
-   * MESEM format uyumluluğunu skorlar
+   * MESEM format uyumluluğunu skorlar (Hem standart MESEM hem Bordro formatı)
    */
-  private static scoreMESEMFormat(headerRow: any[]): {
+  private static scoreMESEMFormat(
+    headerRow: any[],
+    rawData?: any[],
+    headerRowIndex: number = 0
+  ): {
     score: number;
     matchedFields: string[];
     columnIndexes: Record<string, number>;
   } {
-    const requiredFields = [
+    // 1. Standart MESEM formatı kontrolü
+    const standardRequiredFields = [
       { key: "class", patterns: ["sınıf"], weight: 0.15 },
-      { key: "studentNo", patterns: ["no", "öğrenci no"], weight: 0.15 },
+      { key: "studentNo", patterns: ["öğrenci no", "okul no"], weight: 0.15 },
       { key: "studentName", patterns: ["adı soyadı"], weight: 0.25 },
       {
         key: "coordinatorTeacher",
-        patterns: ["koordinatör öğretmen"],
+        patterns: ["koordinatör öğretmen", "koordinatör"],
         weight: 0.15,
       },
-      { key: "companyName", patterns: ["işletmenin adı"], weight: 0.15 },
+      { key: "companyName", patterns: ["işletmenin adı", "işletme adı"], weight: 0.15 },
       {
         key: "studentSalary",
-        patterns: ["öğrencinin maaş tutarı"],
+        patterns: ["öğrencinin maaş tutarı", "öğrenci maaş", "alacağı maaş tutarı"],
         weight: 0.1,
       },
       {
         key: "companyContribution",
-        patterns: ["işletmenin devlet katkısı"],
+        patterns: ["işletmenin devlet katkısı", "devlet katkısı"],
         weight: 0.05,
       },
     ];
 
-    return this.scoreFormat(headerRow, requiredFields);
+    const standardScore = this.scoreFormat(headerRow, standardRequiredFields);
+    if (standardScore.score >= 0.7) {
+      return standardScore;
+    }
+
+    // 2. MESEM Bordro / Devlet Katkısı Listesi Formatı (Müdür yardımcısının hazırladığı şablon)
+    const topRowsText = rawData
+      ? rawData
+          .slice(0, Math.min(headerRowIndex + 1, 10))
+          .map((r) => (Array.isArray(r) ? r.join(" ") : ""))
+          .join(" ")
+          .toLowerCase()
+      : "";
+
+    // Üst satır (merged header, örn: Row 4: İŞLETMENİN / ÖĞRENCİNİN / Devlet Katkısı)
+    const parentRow =
+      headerRowIndex > 0 && rawData
+        ? (rawData[headerRowIndex - 1] as any[])
+        : [];
+
+    const combinedHeader: string[] = [];
+    const maxCols = Math.max(headerRow.length, parentRow?.length || 0);
+
+    for (let c = 0; c < maxCols; c++) {
+      const h = headerRow[c]
+        ? String(headerRow[c]).replace(/\n/g, " ").trim()
+        : "";
+      const p =
+        parentRow && parentRow[c]
+          ? String(parentRow[c]).replace(/\n/g, " ").trim()
+          : "";
+      combinedHeader.push([p, h].filter(Boolean).join(" "));
+    }
+
+    const combinedHeaderStr = combinedHeader.join(" ").toLowerCase();
+
+    const isMesemBordroKeywords =
+      topRowsText.includes("mesem") ||
+      topRowsText.includes("devlet katkısı") ||
+      topRowsText.includes("maaş tutarları") ||
+      combinedHeaderStr.includes("gün sayısı") ||
+      combinedHeaderStr.includes("devamsızlık sayısı") ||
+      combinedHeaderStr.includes("devlet katkısı") ||
+      combinedHeaderStr.includes("alacağı maaş");
+
+    if (isMesemBordroKeywords) {
+      const bordroColumnIndexes: Record<string, number> = {};
+      const bordroMatchedFields: string[] = ["mesem_bordro"];
+
+      combinedHeader.forEach((hdr, idx) => {
+        const lower = hdr.toLowerCase();
+
+        // Unvan / Şirket veya Öğrenci sütunu (Adı / Unvanı)
+        if (lower.includes("unvan") || lower.includes("adı / unvanı")) {
+          bordroColumnIndexes.unvanCol = idx;
+          bordroMatchedFields.push("unvanCol");
+        }
+
+        // Adı Soyadı sütunu
+        if (lower.includes("adı soyadı") || lower.includes("ad soyad")) {
+          bordroColumnIndexes.nameCol = idx;
+          bordroMatchedFields.push("nameCol");
+        }
+
+        // TC Kimlik No
+        if (lower.includes("tc kimlik") || lower.includes("t.c.")) {
+          bordroColumnIndexes.tcNo = idx;
+          bordroMatchedFields.push("tcNo");
+        }
+
+        // Maaş Tutarı
+        if (
+          lower.includes("maaş") &&
+          (lower.includes("tutar") || lower.includes("alacağı"))
+        ) {
+          bordroColumnIndexes.studentSalary = idx;
+          bordroMatchedFields.push("studentSalary");
+        }
+
+        // Devlet Katkısı Tutarı
+        if (lower.includes("devlet") && lower.includes("katkı")) {
+          bordroColumnIndexes.companyContribution = idx;
+          bordroMatchedFields.push("companyContribution");
+        }
+
+        // Ödeme Yapılan Gün Sayısı
+        if (lower.includes("gün") && lower.includes("sayı")) {
+          bordroColumnIndexes.workDays = idx;
+          bordroMatchedFields.push("workDays");
+        }
+
+        // Devamsızlık Sayısı
+        if (lower.includes("devamsızlık") && lower.includes("sayı")) {
+          bordroColumnIndexes.absenceDays = idx;
+          bordroMatchedFields.push("absenceDays");
+        }
+
+        // Çalışan Sayısı
+        if (lower.includes("çalışan") && lower.includes("sayı")) {
+          bordroColumnIndexes.employeeCount = idx;
+          bordroMatchedFields.push("employeeCount");
+        }
+      });
+
+      // Bordro şablonunda en azından bir isim sütunu ve bir maaş/katkı sütunu varsa tam puan
+      if (
+        (bordroColumnIndexes.unvanCol !== undefined ||
+          bordroColumnIndexes.nameCol !== undefined) &&
+        (bordroColumnIndexes.studentSalary !== undefined ||
+          bordroColumnIndexes.companyContribution !== undefined)
+      ) {
+        return {
+          score: 1.0,
+          matchedFields: bordroMatchedFields,
+          columnIndexes: {
+            ...standardScore.columnIndexes,
+            ...bordroColumnIndexes,
+          },
+        };
+      }
+    }
+
+    return standardScore;
   }
 
   /**
@@ -263,16 +435,14 @@ export class ExcelFormatDetector {
         return {
           name: "MESEM Formatı",
           description:
-            "MESEM (Mesleki Eğitim ve Sertifika Merkezi) öğrencileri için özel format",
+            "MESEM öğrencileri için standart liste veya Aylık Maaş ve Devlet Katkısı Bordrosu",
           requiredColumns: [
-            "Sınıf",
-            "No",
-            "Adı Soyadı",
-            "Koordinatör Öğretmen",
-            "İşletmenin Adı",
-            "Öğrencinin Maaş Tutarı",
+            "Öğrenci Adı / Unvanı",
+            "İşletme Adı",
+            "Maaş Tutarı veya Devlet Katkısı Tutarı",
           ],
-          example: "01. Eylül 2025 - Mesem - TÜM.xlsx tarzı dosyalar",
+          example:
+            "Standart MESEM listeleri veya 'Öğrenci Maaş ve Devlet Katkısı Tutarları' bordro şablonları",
         };
 
       case ExcelFormatType.UNKNOWN:

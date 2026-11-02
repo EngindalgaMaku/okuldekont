@@ -33,32 +33,8 @@ function normalizeTurkishText(text: string): string {
     .replace(/\s+/g, " ");
 }
 
-// Improved name matching function
-function namesMatch(name1: string, name2: string): boolean {
-  const normalized1 = normalizeTurkishText(name1);
-  const normalized2 = normalizeTurkishText(name2);
-
-  // Direct match
-  if (normalized1 === normalized2) return true;
-
-  // Split and check individual words
-  const words1 = normalized1.split(" ");
-  const words2 = normalized2.split(" ");
-
-  // Check if all words from shorter name exist in longer name
-  const shorter = words1.length <= words2.length ? words1 : words2;
-  const longer = words1.length > words2.length ? words1 : words2;
-
-  return shorter.every((word) =>
-    longer.some(
-      (longerWord) => longerWord.includes(word) || word.includes(longerWord)
-    )
-  );
-}
-
 export async function POST(request: NextRequest) {
   try {
-
     const formData = await request.formData();
     const file = formData.get("file") as File;
     const monthOverride = formData.get("month")
@@ -67,7 +43,7 @@ export async function POST(request: NextRequest) {
     const yearOverride = formData.get("year")
       ? parseInt(formData.get("year") as string)
       : null;
-    const forceFormat = formData.get("format") as string | null;
+    const forceFormat = formData.get("format") as ExcelFormatType | null;
 
     if (!file) {
       return NextResponse.json(
@@ -92,23 +68,11 @@ export async function POST(request: NextRequest) {
       { header: 1 }
     );
 
-
     // Format detection
-    let formatDetection;
-    if (
-      forceFormat &&
-      Object.values(ExcelFormatType).includes(forceFormat as ExcelFormatType)
-    ) {
-      formatDetection = {
-        type: forceFormat as ExcelFormatType,
-        confidence: 1,
-        reason: "Manuel format seçimi",
-        headerRow: -1,
-        detectedColumns: {},
-      };
-    } else {
-      formatDetection = ExcelFormatDetector.detectFormat(workbook);
-    }
+    const formatDetection = ExcelFormatDetector.detectFormat(
+      workbook,
+      forceFormat ?? undefined
+    );
 
     if (formatDetection.type === ExcelFormatType.UNKNOWN) {
       return NextResponse.json(
@@ -128,18 +92,18 @@ export async function POST(request: NextRequest) {
     let columnIndexes = formatDetection.detectedColumns;
     let headerRow = formatDetection.headerRow;
 
-    // Enhanced MESEM column detection if needed
-    if (
-      formatDetection.type === ExcelFormatType.MESEM &&
-      Object.keys(columnIndexes).length < 4
-    ) {
+    // Enhanced MESEM column detection with parent row support
+    if (formatDetection.type === ExcelFormatType.MESEM) {
       if (headerRow >= 0 && rawData[headerRow]) {
-        columnIndexes = enhanceMESEMColumnDetection(
-          rawData[headerRow] as any[]
+        const parentRow =
+          headerRow > 0 ? (rawData[headerRow - 1] as any[]) : undefined;
+        const enhancedCols = enhanceMESEMColumnDetection(
+          rawData[headerRow] as any[],
+          parentRow
         );
+        columnIndexes = { ...columnIndexes, ...enhancedCols };
       }
     }
-
 
     // Create appropriate adapter
     const adapter = ExcelAdapterFactory.createAdapter(formatDetection.type);
@@ -148,7 +112,6 @@ export async function POST(request: NextRequest) {
       headerRow,
       columnIndexes
     );
-
 
     if (adapterResult.validRows === 0) {
       return NextResponse.json(
@@ -178,57 +141,126 @@ export async function POST(request: NextRequest) {
     const errors: string[] = [...adapterResult.errors];
     let successCount = 0;
 
-    // Her adapter sonucunu işle
+    // PERFORMANCE OPTIMIZATION: Fetch all students ONCE
+    const allStudents = await prisma.student.findMany({
+      select: {
+        id: true,
+        name: true,
+        surname: true,
+        tcNo: true,
+        number: true,
+        className: true,
+        alan: {
+          select: { name: true },
+        },
+      },
+    });
+
+    // Fetch active internships for current education year
+    const activeStajlar = await prisma.staj.findMany({
+      where: {
+        educationYearId: activeEducationYear.id,
+        archived: false,
+      },
+      include: {
+        company: true,
+        teacher: true,
+      },
+      orderBy: {
+        status: "asc",
+      },
+    });
+
+    type ActiveStajItem = (typeof activeStajlar)[0];
+    const stajMapByStudentId = new Map<string, ActiveStajItem>();
+    for (const staj of activeStajlar) {
+      if (!stajMapByStudentId.has(staj.studentId)) {
+        stajMapByStudentId.set(staj.studentId, staj);
+      }
+    }
+
+    const allCompanies = await prisma.companyProfile.findMany({
+      select: { id: true, name: true },
+    });
+
+    type StudentItem = (typeof allStudents)[0];
+    const studentMapByTcNo = new Map<string, StudentItem>();
+    const studentMapByNumber = new Map<string, StudentItem>();
+    const studentMapByNormalizedName = new Map<string, StudentItem>();
+    const studentMapByCompressedName = new Map<string, StudentItem>();
+
+    for (const s of allStudents) {
+      if (s.tcNo && s.tcNo.trim()) {
+        const cleanTc = s.tcNo.replace(/\s+/g, "").trim();
+        studentMapByTcNo.set(cleanTc, s);
+      }
+
+      if (s.number && s.number.trim()) {
+        studentMapByNumber.set(s.number.trim(), s);
+      }
+
+      const normalizedFullName = normalizeTurkishText(`${s.name} ${s.surname}`);
+      if (!studentMapByNormalizedName.has(normalizedFullName)) {
+        studentMapByNormalizedName.set(normalizedFullName, s);
+      }
+      const compressedName = normalizedFullName.replace(/\s+/g, "");
+      if (!studentMapByCompressedName.has(compressedName)) {
+        studentMapByCompressedName.set(compressedName, s);
+      }
+    }
+
+    // Process each student from the Excel file
     for (const studentData of adapterResult.data) {
       try {
+        let student: StudentItem | null = null;
 
-        // Öğrenciyi bul
-        let student = null;
-
-        // TC No ile ara (eğer varsa)
-        if (studentData.studentTcNo && studentData.studentTcNo.length >= 3) {
-          student = await prisma.student.findFirst({
-            where: { tcNo: { contains: studentData.studentTcNo.slice(0, 3) } },
-          });
+        // 1. PRIMARY: Student number match
+        if (studentData.studentNo && studentData.studentNo.trim()) {
+          const studentNo = studentData.studentNo.trim();
+          if (studentMapByNumber.has(studentNo)) {
+            student = studentMapByNumber.get(studentNo) || null;
+          }
         }
 
-        // Öğrenci no ile ara (MESEM formatında)
-        if (!student && studentData.studentNo) {
-          student = await prisma.student.findFirst({
-            where: { number: studentData.studentNo },
-          });
-        }
-
-        // Ad-soyad ile ara
+        // 2. SECONDARY: Name-based matching
         if (!student) {
+          const rawFullName = `${studentData.studentName} ${studentData.studentSurname}`.trim();
+          const normalizedName = normalizeTurkishText(rawFullName);
+          const compressedName = normalizedName.replace(/\s+/g, "");
 
-          const allStudents = await prisma.student.findMany({
-            select: {
-              id: true,
-              name: true,
-              surname: true,
-              tcNo: true,
-              number: true,
-            },
-          });
-
-          // Turkish-aware name matching
-          for (const candidateStudent of allStudents) {
-            const candidateFullName = `${candidateStudent.name} ${candidateStudent.surname}`;
-            const studentFullName = `${studentData.studentName} ${studentData.studentSurname}`;
-
-            if (
-              namesMatch(studentData.studentName, candidateStudent.name) &&
-              namesMatch(studentData.studentSurname, candidateStudent.surname)
-            ) {
-              student = candidateStudent;
-              break;
+          if (studentMapByNormalizedName.has(normalizedName)) {
+            student = studentMapByNormalizedName.get(normalizedName) || null;
+          } else if (studentMapByCompressedName.has(compressedName)) {
+            student = studentMapByCompressedName.get(compressedName) || null;
+          } else {
+            const searchWords = normalizedName.split(/\s+/).filter(Boolean);
+            if (searchWords.length >= 2) {
+              for (const s of allStudents) {
+                const dbWords = normalizeTurkishText(
+                  `${s.name} ${s.surname}`
+                ).split(/\s+/);
+                if (
+                  searchWords.every((w) =>
+                    dbWords.some((dw) => dw === w || dw.startsWith(w))
+                  )
+                ) {
+                  student = s;
+                  break;
+                }
+              }
             }
+          }
+        }
 
-            if (namesMatch(studentFullName, candidateFullName)) {
-              student = candidateStudent;
-              break;
-            }
+        // 3. FALLBACK: TC Number matching
+        if (
+          !student &&
+          studentData.studentTcNo &&
+          studentData.studentTcNo.trim()
+        ) {
+          const excelTc = studentData.studentTcNo.replace(/\s+/g, "").trim();
+          if (studentMapByTcNo.has(excelTc)) {
+            student = studentMapByTcNo.get(excelTc) || null;
           }
         }
 
@@ -240,24 +272,28 @@ export async function POST(request: NextRequest) {
           continue;
         }
 
+        const staj = stajMapByStudentId.get(student.id);
+        let companyId: string | null = staj?.companyId || null;
+        const stajId: string | null = staj?.id || null;
+        const teacherId: string | null = staj?.teacherId || null;
+        const teacherName = staj?.teacher
+          ? `${staj.teacher.name} ${staj.teacher.surname}`
+          : studentData.coordinatorTeacher || undefined;
 
-        // Company bul
-        let companyId = null;
-        if (studentData.companyName) {
-          const company = await prisma.companyProfile.findFirst({
-            where: {
-              name: { contains: studentData.companyName.split(" ")[0] },
-            },
-          });
-          companyId = company?.id;
+        if (!companyId && studentData.companyName) {
+          const normComp = normalizeTurkishText(studentData.companyName);
+          const compMatch = allCompanies.find(
+            (c) =>
+              normComp.includes(normalizeTurkishText(c.name)) ||
+              normalizeTurkishText(c.name).includes(normComp)
+          );
+          if (compMatch) {
+            companyId = compMatch.id;
+          }
         }
 
-        // Default company kullan
-        if (!companyId) {
-          const defaultCompany = await prisma.companyProfile.findFirst({
-            select: { id: true },
-          });
-          companyId = defaultCompany?.id;
+        if (!companyId && allCompanies.length > 0) {
+          companyId = allCompanies[0].id;
         }
 
         if (!companyId) {
@@ -265,7 +301,23 @@ export async function POST(request: NextRequest) {
           continue;
         }
 
-        // Duplicate kontrol
+        const notes =
+          formatDetection.type === ExcelFormatType.MESEM
+            ? `MESEM Format - Gün: ${
+                studentData.workDays ?? "-"
+              }, Devamsızlık: ${studentData.devamsizlikDvli || 0}/${
+                studentData.devamsizlikDvsiz || 0
+              }${
+                studentData.companyContribution
+                  ? ` - Devlet Katkısı: ${studentData.companyContribution} TL`
+                  : ""
+              }${
+                studentData.isIncompleteAmount ? " - Tutar Eksik/Sıfır" : ""
+              }`
+            : studentData.isIncompleteAmount
+            ? "Tutar Eksik/Sıfır - Manuel Düzenleme Gerekli"
+            : undefined;
+
         const existingPayment = await prisma.monthlyPayment.findFirst({
           where: {
             studentId: student.id,
@@ -276,19 +328,45 @@ export async function POST(request: NextRequest) {
         });
 
         if (existingPayment) {
-          const fullName = `${studentData.studentName} ${studentData.studentSurname}`;
-          errors.push(
-            `Satır ${studentData.rowNumber}: ${fullName} için ${monthOverride}/${yearOverride} dönemi zaten kayıtlı`
-          );
+          await prisma.monthlyPayment.update({
+            where: { id: existingPayment.id },
+            data: {
+              amount: studentData.amount,
+              importSource: file.name,
+              importBatch,
+              companyId: companyId || existingPayment.companyId,
+              stajId: stajId || existingPayment.stajId,
+              teacherId: teacherId || existingPayment.teacherId,
+              studentNumber:
+                studentData.studentNo ||
+                student.number ||
+                existingPayment.studentNumber,
+              className:
+                studentData.className ||
+                student.className ||
+                existingPayment.className,
+              fieldName:
+                studentData.fieldName ||
+                student.alan?.name ||
+                existingPayment.fieldName,
+              companyName:
+                studentData.companyName ||
+                (staj?.company ? staj.company.name : existingPayment.companyName),
+              teacherName: teacherName || existingPayment.teacherName,
+              notes,
+            },
+          });
+          successCount++;
           continue;
         }
 
-        // Ödeme kaydı oluştur
         await prisma.monthlyPayment.create({
           data: {
             id: uuidv4(),
             studentId: student.id,
             companyId,
+            teacherId,
+            stajId,
             educationYearId: activeEducationYear.id,
             month: monthOverride,
             year: yearOverride,
@@ -300,20 +378,17 @@ export async function POST(request: NextRequest) {
             importedBy: "admin",
             studentName: studentData.studentName,
             studentSurname: studentData.studentSurname,
-            studentNumber: studentData.studentNo,
-            studentTcNo: studentData.studentTcNo,
-            className: studentData.className,
-            fieldName: studentData.fieldName,
-            companyName: studentData.companyName,
-            teacherName: studentData.coordinatorTeacher,
+            studentNumber: studentData.studentNo || student.number,
+            studentTcNo: studentData.studentTcNo || student.tcNo,
+            className: studentData.className || student.className,
+            fieldName: studentData.fieldName || student.alan?.name,
+            companyName:
+              studentData.companyName ||
+              (staj?.company ? staj.company.name : undefined),
+            teacherName,
             verificationStatus: "PENDING",
             archived: false,
-            notes:
-              formatDetection.type === ExcelFormatType.MESEM
-                ? `MESEM Format - Devamsızlık: ${
-                    studentData.devamsizlikDvli || 0
-                  }/${studentData.devamsizlikDvsiz || 0}`
-                : undefined,
+            notes,
           },
         });
 

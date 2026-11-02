@@ -13,8 +13,11 @@ export interface StudentPaymentData {
   devamsizlikDvli?: number;
   devamsizlikDvsiz?: number;
   companyContribution?: number;
+  workDays?: number;
+  absenceDays?: number;
   rowNumber: number;
   isIncompleteAmount?: boolean; // Tutar eksik olan kayıtlar için işaret
+  notes?: string;
 }
 
 export interface AdapterResult {
@@ -82,7 +85,6 @@ export class EOkulAdapter extends BaseExcelAdapter {
     headerRow: number,
     columnIndexes: Record<string, number>
   ): AdapterResult {
-
     const dataRows = rawData.slice(headerRow + 1);
     const results: StudentPaymentData[] = [];
     const errors: string[] = [];
@@ -151,6 +153,119 @@ export class EOkulAdapter extends BaseExcelAdapter {
 }
 
 /**
+ * Helper to determine whether a string looks like a company name vs student name
+ */
+export function isLikelyCompanyName(text: string): boolean {
+  if (!text) return false;
+  const s = text.toLowerCase().trim();
+  if (s.length < 3) return false;
+
+  const corporateTerms = [
+    "ltd",
+    "şti",
+    "sti",
+    "a.ş",
+    "a.s",
+    "aş",
+    "as.",
+    "anonim",
+    "şirket",
+    "sirket",
+    "san.",
+    "sanayi",
+    "tic.",
+    "ticaret",
+    "inş.",
+    "insaat",
+    "inşaat",
+    "oto",
+    "otomotiv",
+    "motor",
+    "servis",
+    "turizm",
+    "otel",
+    "hotel",
+    "müh.",
+    "muhendislik",
+    "mühendislik",
+    "mimarlık",
+    "mimarlik",
+    "eczane",
+    "hastane",
+    "sağlık",
+    "saglik",
+    "özel eğitim",
+    "rehab",
+    "gıda",
+    "gida",
+    "tekstil",
+    "kuaför",
+    "kuafor",
+    "güzellik",
+    "guzellik",
+    "berber",
+    "market",
+    "mağaza",
+    "magaza",
+    "avm",
+    "lokanta",
+    "restoran",
+    "restaurant",
+    "cafe",
+    "kafe",
+    "fırın",
+    "firin",
+    "pastane",
+    "matbaa",
+    "reklam",
+    "ajans",
+    "medya",
+    "yazılım",
+    "yazilim",
+    "lojistik",
+    "nakliyat",
+    "taşımacılık",
+    "tasimacilik",
+    "mobilya",
+    "dekorasyon",
+    "metal",
+    "alüminyum",
+    "aluminyum",
+    "demir",
+    "çelik",
+    "smmm",
+    "ymm",
+    "muhasebe",
+    "müşavirlik",
+    "musavirlik",
+    "hukuk",
+    "avukat",
+    "ortaklığı",
+    "ortakligi",
+    "koop",
+    "kooperatif",
+    "belediye",
+    "müdürlüğü",
+    "mudurlugu",
+    "bşb",
+    "asb",
+    "şb",
+    "şube",
+  ];
+
+  if (corporateTerms.some((term) => s.includes(term))) {
+    return true;
+  }
+
+  // Check for company separator characters
+  if (s.includes("/") || s.includes("&") || s.includes(" ve ")) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * MESEM formatı için adapter
  */
 export class MESEMAdapter extends BaseExcelAdapter {
@@ -159,11 +274,49 @@ export class MESEMAdapter extends BaseExcelAdapter {
     headerRow: number,
     columnIndexes: Record<string, number>
   ): AdapterResult {
-
     const dataRows = rawData.slice(headerRow + 1);
-
     const results: StudentPaymentData[] = [];
     const errors: string[] = [];
+
+    // Determine student and company columns
+    let studentCol = columnIndexes.studentName;
+    let companyCol = columnIndexes.companyName;
+
+    // Disambiguation for swapped unvanCol vs nameCol (Devlet Katkısı / Bordro listesi)
+    if (
+      columnIndexes.unvanCol !== undefined &&
+      columnIndexes.nameCol !== undefined
+    ) {
+      let unvanScore = 0;
+      let nameScore = 0;
+      const sampleSize = Math.min(dataRows.length, 25);
+
+      for (let i = 0; i < sampleSize; i++) {
+        const row = dataRows[i];
+        if (!row) continue;
+        const unvanVal = String(row[columnIndexes.unvanCol] || "").trim();
+        const nameVal = String(row[columnIndexes.nameCol] || "").trim();
+
+        if (isLikelyCompanyName(unvanVal)) unvanScore++;
+        if (isLikelyCompanyName(nameVal)) nameScore++;
+      }
+
+      // If nameCol looks more like company names, swap them!
+      if (nameScore > unvanScore) {
+        studentCol = columnIndexes.unvanCol;
+        companyCol = columnIndexes.nameCol;
+      } else {
+        studentCol = columnIndexes.nameCol;
+        companyCol = columnIndexes.unvanCol;
+      }
+    } else {
+      if (studentCol === undefined && columnIndexes.nameCol !== undefined) {
+        studentCol = columnIndexes.nameCol;
+      }
+      if (studentCol === undefined && columnIndexes.unvanCol !== undefined) {
+        studentCol = columnIndexes.unvanCol;
+      }
+    }
 
     for (let i = 0; i < dataRows.length; i++) {
       const row = dataRows[i];
@@ -171,37 +324,110 @@ export class MESEMAdapter extends BaseExcelAdapter {
 
       if (!row || !Array.isArray(row)) continue;
 
+      // Skip summary / total / page info rows
+      const rowText = row
+        .map((c) => String(c || "").toLowerCase().trim())
+        .join(" ");
+      if (
+        rowText.startsWith("toplam") ||
+        rowText.includes(" genel toplam") ||
+        rowText.startsWith("sayfa ") ||
+        rowText.startsWith("not:")
+      ) {
+        continue;
+      }
+
       try {
-        // Debug: Log current row being processed
+        const studentRaw =
+          studentCol !== undefined && row[studentCol]
+            ? String(row[studentCol]).trim()
+            : "";
+        const companyRaw =
+          companyCol !== undefined && row[companyCol]
+            ? String(row[companyCol]).trim()
+            : "";
 
-        // MESEM formatından veri çek
-        const className = row[columnIndexes.class]
-          ? String(row[columnIndexes.class]).trim()
-          : "";
-        const studentNo = row[columnIndexes.studentNo]
-          ? String(row[columnIndexes.studentNo]).trim()
-          : "";
-        const fullName = row[columnIndexes.studentName]
-          ? String(row[columnIndexes.studentName]).trim()
-          : "";
-        const coordinatorTeacher = row[columnIndexes.coordinatorTeacher]
-          ? String(row[columnIndexes.coordinatorTeacher]).trim()
-          : "";
-        const companyName = row[columnIndexes.companyName]
-          ? String(row[columnIndexes.companyName]).trim()
-          : "";
+        // Skip row if both are empty
+        if (!studentRaw && !companyRaw) {
+          continue;
+        }
 
-        // Debug: Log extracted values
+        // Skip if student name itself is "TOPLAM"
+        if (studentRaw.toLowerCase().startsWith("toplam")) {
+          continue;
+        }
 
-        // Devamsızlık bilgileri (MESEM özel)
-        const devamsizlikDvli = row[columnIndexes.devamsizlikDvli]
-          ? parseInt(String(row[columnIndexes.devamsizlikDvli]))
-          : 0;
-        const devamsizlikDvsiz = row[columnIndexes.devamsizlikDvsiz]
-          ? parseInt(String(row[columnIndexes.devamsizlikDvsiz]))
-          : 0;
+        // Sınıf, No, Alan, Koordinatör Öğretmen
+        const className =
+          columnIndexes.class !== undefined && row[columnIndexes.class]
+            ? String(row[columnIndexes.class]).trim()
+            : "";
+        const studentNo =
+          columnIndexes.studentNo !== undefined && row[columnIndexes.studentNo]
+            ? String(row[columnIndexes.studentNo]).trim()
+            : "";
+        const coordinatorTeacher =
+          columnIndexes.coordinatorTeacher !== undefined &&
+          row[columnIndexes.coordinatorTeacher]
+            ? String(row[columnIndexes.coordinatorTeacher]).trim()
+            : "";
+        const fieldName =
+          columnIndexes.department !== undefined &&
+          row[columnIndexes.department]
+            ? String(row[columnIndexes.department]).trim()
+            : "";
 
-        // Tutar bilgileri - MESEM'de iki tür tutar var
+        // TC Kimlik No
+        let studentTcNo = "";
+        if (columnIndexes.tcNo !== undefined && row[columnIndexes.tcNo]) {
+          const rawTc = String(row[columnIndexes.tcNo])
+            .trim()
+            .replace(/\*/g, "");
+          if (rawTc.length === 11) {
+            studentTcNo = rawTc;
+          }
+        }
+
+        // Gün ve Devamsızlık
+        const workDays =
+          columnIndexes.workDays !== undefined && row[columnIndexes.workDays]
+            ? parseInt(
+                String(row[columnIndexes.workDays]).replace(/[^0-9]/g, ""),
+                10
+              ) || undefined
+            : undefined;
+
+        const absenceDays =
+          columnIndexes.absenceDays !== undefined &&
+          row[columnIndexes.absenceDays]
+            ? parseInt(
+                String(row[columnIndexes.absenceDays]).replace(/[^0-9]/g, ""),
+                10
+              ) || 0
+            : 0;
+
+        const devamsizlikDvli =
+          columnIndexes.devamsizlikDvli !== undefined &&
+          row[columnIndexes.devamsizlikDvli]
+            ? parseInt(
+                String(row[columnIndexes.devamsizlikDvli]).replace(/[^0-9]/g, ""),
+                10
+              ) || 0
+            : 0;
+
+        const devamsizlikDvsiz =
+          columnIndexes.devamsizlikDvsiz !== undefined &&
+          row[columnIndexes.devamsizlikDvsiz]
+            ? parseInt(
+                String(row[columnIndexes.devamsizlikDvsiz]).replace(
+                  /[^0-9]/g,
+                  ""
+                ),
+                10
+              ) || absenceDays
+            : absenceDays;
+
+        // Tutarlar
         let amount = 0;
         let companyContribution = 0;
 
@@ -224,53 +450,38 @@ export class MESEMAdapter extends BaseExcelAdapter {
           amount = companyContribution;
         }
 
-        // Validation - skip empty rows
-        if (!fullName || fullName === "") {
-          continue;
-        }
-
-        // Handle missing amount - try both salary and contribution columns
-        if (!amount && companyContribution) {
-          amount = companyContribution;
-        }
-
-        // If still no amount, set to 0 and mark as incomplete
         let isIncompleteAmount = false;
         if (!amount) {
           amount = 0;
           isIncompleteAmount = true;
         }
 
-        // Ad-soyadı ayır (daha sağlam bir yöntem)
-        const nameParts = fullName.trim().split(/\s+/);
-        const studentSurname = nameParts.pop() || "";
-        const studentName = nameParts.join(" ") || "";
-
-        if (!studentName || !studentSurname) {
-          errors.push(
-            `Satır ${rowNumber}: Geçersiz isim formatı: "${fullName}"`
-          );
+        if (!studentRaw) {
+          errors.push(`Satır ${rowNumber}: Öğrenci adı eksik`);
           continue;
         }
 
-        // Bölüm bilgisini al
-        const fieldName = row[columnIndexes.department]
-          ? String(row[columnIndexes.department]).trim()
-          : "";
-
+        // Ad-soyadı ayır
+        const nameParts = studentRaw.split(/\s+/);
+        const studentSurname =
+          nameParts.length > 1 ? nameParts.pop() || "" : "";
+        const studentName = nameParts.join(" ") || studentSurname;
 
         results.push({
           studentName,
           studentSurname,
           studentNo,
+          studentTcNo,
           className,
           fieldName,
-          companyName,
+          companyName: companyRaw,
           coordinatorTeacher,
           amount,
           devamsizlikDvli,
           devamsizlikDvsiz,
           companyContribution,
+          workDays,
+          absenceDays,
           rowNumber,
           isIncompleteAmount,
         });
@@ -284,7 +495,7 @@ export class MESEMAdapter extends BaseExcelAdapter {
     }
 
     return {
-      success: errors.length < results.length, // Bazı hatalar olsa da çoğu başarılıysa success
+      success: errors.length < results.length,
       data: results,
       errors,
       totalRows: dataRows.length,
@@ -311,80 +522,151 @@ export class ExcelAdapterFactory {
 
 /**
  * MESEM formatı için gelişmiş sütun algılama
- * MESEM Excel dosyasında sütun isimleri bazen farklı olabilir
+ * Çok satırlı başlıkları (parentRow + headerRow) ve alternatif başlık isimlerini destekler
  */
 export function enhanceMESEMColumnDetection(
-  headerRow: any[]
+  headerRow: any[],
+  parentRow?: any[]
 ): Record<string, number> {
   const columnIndexes: Record<string, number> = {};
+  const maxLen = Math.max(headerRow?.length || 0, parentRow?.length || 0);
 
+  for (let index = 0; index < maxLen; index++) {
+    const parent =
+      parentRow && parentRow[index] ? String(parentRow[index]).trim() : "";
+    const child =
+      headerRow && headerRow[index] ? String(headerRow[index]).trim() : "";
+    const combined = `${parent} ${child}`
+      .toLowerCase()
+      .replace(/\n/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
 
-  headerRow.forEach((header, index) => {
-    if (header) {
-      const headerStr = String(header).toLowerCase().replace(/\n/g, " ").trim();
+    if (!combined) continue;
 
-      // Sınıf
-      if (headerStr === "sınıf" || headerStr.includes("sınıf")) {
-        columnIndexes.class = index;
-      }
-
-      // Öğrenci No
-      if (headerStr === "no" || headerStr.includes("öğrenci no")) {
-        columnIndexes.studentNo = index;
-      }
-
-      // Bölüm/Alan
-      if (headerStr.includes("bölüm") || headerStr.includes("alan")) {
-        columnIndexes.department = index;
-      }
-
-      // Adı Soyadı
-      if (headerStr.includes("adı soyadı") || headerStr.includes("ad soyad")) {
-        columnIndexes.studentName = index;
-      }
-
-      // Koordinatör Öğretmen
-      if (headerStr.includes("koordinatör") && headerStr.includes("öğretmen")) {
-        columnIndexes.coordinatorTeacher = index;
-      }
-
-      // İşletme Adı
-      if (
-        headerStr.includes("işletmenin adı") ||
-        headerStr.includes("işletme adı")
-      ) {
-        columnIndexes.companyName = index;
-      }
-
-      // Devamsızlık - Dvlı (exact match)
-      if (headerStr === "dvlı" || headerStr.includes("dvlı")) {
-        columnIndexes.devamsizlikDvli = index;
-      }
-
-      // Devamsızlık - Dvsız (exact match)
-      if (headerStr === "dvsız" || headerStr.includes("dvsız")) {
-        columnIndexes.devamsizlikDvsiz = index;
-      }
-
-      // Öğrenci Maaş Tutarı - handle multiline headers
-      if (
-        (headerStr.includes("öğrencinin") && headerStr.includes("maaş")) ||
-        headerStr.includes("öğrencinin maaş tutarı")
-      ) {
-        columnIndexes.studentSalary = index;
-      }
-
-      // İşletme Devlet Katkısı - handle multiline headers
-      if (
-        (headerStr.includes("işletmenin") &&
-          headerStr.includes("devlet") &&
-          headerStr.includes("katkısı")) ||
-        headerStr.includes("işletmenin devlet katkısı")
-      ) {
-        columnIndexes.companyContribution = index;
-      }
+    // Sınıf
+    if (combined === "sınıf" || combined.includes("sınıf")) {
+      columnIndexes.class = index;
     }
-  });
+
+    // Öğrenci No
+    if (
+      combined === "no" ||
+      combined.includes("öğrenci no") ||
+      combined.includes("ogrenci no")
+    ) {
+      columnIndexes.studentNo = index;
+    }
+
+    // Bölüm/Alan
+    if (combined.includes("bölüm") || combined.includes("alan")) {
+      columnIndexes.department = index;
+    }
+
+    // Koordinatör Öğretmen
+    if (combined.includes("koordinatör") && combined.includes("öğretmen")) {
+      columnIndexes.coordinatorTeacher = index;
+    }
+
+    // TC Kimlik No
+    if (
+      combined.includes("tc") ||
+      combined.includes("t.c.") ||
+      combined.includes("kimlik no")
+    ) {
+      columnIndexes.tcNo = index;
+    }
+
+    // Çalışan Sayısı
+    if (
+      combined.includes("çalışan sayısı") ||
+      combined.includes("calisan sayisi")
+    ) {
+      columnIndexes.employeeCount = index;
+    }
+
+    // Ödeme Yapılan Gün Sayısı / Gün Sayısı / İş Günü
+    if (
+      combined.includes("gün sayısı") ||
+      combined.includes("gun sayisi") ||
+      combined.includes("ödeme yapılan gün")
+    ) {
+      columnIndexes.workDays = index;
+    }
+
+    // Devamsızlık - Dvlı / Dvsız
+    if (combined === "dvlı" || combined.includes("dvlı")) {
+      columnIndexes.devamsizlikDvli = index;
+    }
+    if (combined === "dvsız" || combined.includes("dvsız")) {
+      columnIndexes.devamsizlikDvsiz = index;
+    }
+    if (
+      combined.includes("devamsızlık sayısı") ||
+      combined.includes("devamsizlik sayisi")
+    ) {
+      columnIndexes.absenceDays = index;
+    }
+
+    // Öğrenci Maaş Tutarı
+    if (
+      (combined.includes("maaş") &&
+        (combined.includes("tutar") ||
+          combined.includes("öğrenci") ||
+          combined.includes("ogrenci"))) ||
+      combined.includes("öğrencinin alacağı maaş")
+    ) {
+      columnIndexes.studentSalary = index;
+    }
+
+    // Devlet Katkısı Tutarı
+    if (
+      (combined.includes("devlet") && combined.includes("katkı")) ||
+      combined.includes("işletmeye ödenecek devlet katkısı") ||
+      combined.includes("devlet katkısı tutarı")
+    ) {
+      columnIndexes.companyContribution = index;
+    }
+
+    // Adı / Unvanı ve Adı Soyadı (Devlet Katkısı şablonu)
+    if (combined.includes("unvan") || combined.includes("ünvan")) {
+      columnIndexes.unvanCol = index;
+    }
+    if (combined.includes("adı soyadı") || combined.includes("ad soyad")) {
+      columnIndexes.nameCol = index;
+    }
+
+    // Geleneksel format başlıkları
+    if (
+      combined.includes("işletmenin adı") ||
+      combined.includes("işletme adı")
+    ) {
+      columnIndexes.companyName = index;
+    }
+    if (
+      (combined.includes("öğrencinin adı") ||
+        combined.includes("öğrenci adı soyadı")) &&
+      !combined.includes("maaş")
+    ) {
+      columnIndexes.studentName = index;
+    }
+  }
+
+  // Fallback eşleştirmeler
+  if (
+    columnIndexes.studentName === undefined &&
+    columnIndexes.nameCol !== undefined &&
+    columnIndexes.unvanCol === undefined
+  ) {
+    columnIndexes.studentName = columnIndexes.nameCol;
+  }
+  if (
+    columnIndexes.companyName === undefined &&
+    columnIndexes.unvanCol !== undefined &&
+    columnIndexes.nameCol === undefined
+  ) {
+    columnIndexes.companyName = columnIndexes.unvanCol;
+  }
 
   return columnIndexes;
 }
