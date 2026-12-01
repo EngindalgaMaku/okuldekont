@@ -108,10 +108,12 @@ export async function POST(
         data: { companyId: null }
       });
 
-      // Check if company has any other active internships
+      // Check if company has any other active internships in the same education year
       const remainingActiveInternships = await tx.staj.count({
         where: {
           companyId: currentInternship.companyId,
+          educationYearId: currentInternship.educationYearId,
+          archived: false,
           status: 'ACTIVE',
           id: { not: id } // Exclude the current internship being terminated
         }

@@ -39,19 +39,21 @@ export async function POST(
       })
 
       // 2. Always create internship record when student is assigned to company
-      // Check if there's already an active internship for this student-company combination
+      // Get active education year - will throw error if none exists
+      const educationYearId = await getActiveEducationYearId()
+
+      // Check if there's already an active, non-archived internship in the active education year
       const existingStaj = await prisma.staj.findFirst({
         where: {
           studentId,
+          educationYearId,
+          archived: false,
           status: 'ACTIVE',
           terminationDate: null
         }
       })
 
       if (!existingStaj) {
-        // Get active education year - will throw error if none exists
-        const educationYearId = await getActiveEducationYearId()
-        
         // Use provided dates or default values
         const internshipStartDate = startDate ? new Date(startDate) : new Date()
         const internshipEndDate = endDate 
@@ -188,10 +190,13 @@ export async function DELETE(
         throw new Error('Bu öğrenci herhangi bir işletmeye atanmamış')
       }
 
-      // 2. Get active internships for this student (if any exist)
+      // 2. Get active internships for this student in the active education year (if any exist)
+      const activeEducationYearId = await getActiveEducationYearId()
       const activeInternships = await prisma.staj.findMany({
         where: {
           studentId,
+          educationYearId: activeEducationYearId,
+          archived: false,
           status: 'ACTIVE',
           terminationDate: null
         },

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { getActiveEducationYearId } from '@/lib/education-year';
 
 export async function POST(
   request: NextRequest,
@@ -16,12 +17,16 @@ export async function POST(
       );
     }
 
-    // Check if student exists
+    const activeEducationYearId = await getActiveEducationYearId();
+
+    // Check if student exists (only check active, non-archived internships in the active education year)
     const student = await prisma.student.findUnique({
       where: { id: resolvedParams.id },
       include: {
         stajlar: {
           where: {
+            archived: false,
+            educationYearId: activeEducationYearId,
             status: {
               in: ['ACTIVE', 'SUSPENDED', 'PENDING_TERMINATION'] as any
             }

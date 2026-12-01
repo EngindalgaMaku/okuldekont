@@ -308,10 +308,15 @@ export async function POST(request: Request) {
       );
     }
 
-    // Check if student already has an active internship that overlaps with this period
+    // Get active education year - will throw error if none exists
+    const educationYearId = await getActiveEducationYearId();
+
+    // Check if student already has an active internship that overlaps with this period (in active year, non-archived)
     const overlappingInternship = await prisma.staj.findFirst({
       where: {
         studentId,
+        educationYearId,
+        archived: false,
         status: {
           in: ["ACTIVE", "COMPLETED"],
         },
@@ -365,9 +370,6 @@ export async function POST(request: Request) {
 
     // Get real system user ID if performedBy not provided
     const realPerformedBy = performedBy || (await getSystemUserId());
-
-    // Get active education year - will throw error if none exists
-    const educationYearId = await getActiveEducationYearId();
 
     // Use transaction to ensure both internship and history are created
     const result = await prisma.$transaction(async (prisma) => {

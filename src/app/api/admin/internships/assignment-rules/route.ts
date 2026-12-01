@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { getActiveEducationYearId } from '@/lib/education-year'
 
 interface AssignmentRule {
   type: 'COORDINATOR_CONSISTENCY' | 'FIELD_MATCH' | 'MASTER_TEACHER_REQUIRED'
@@ -69,10 +70,13 @@ export async function POST(request: NextRequest) {
       })
     }
 
-    // 1. KURAL: İşletmede mevcut koordinatör kontrolü
+    // 1. KURAL: İşletmede mevcut koordinatör kontrolü (sadece aktif eğitim yılı ve arşivlenmemiş stajlar)
+    const activeEducationYearId = await getActiveEducationYearId()
     const existingInternships = await prisma.staj.findMany({
       where: {
         companyId: companyId,
+        educationYearId: activeEducationYearId,
+        archived: false,
         status: 'ACTIVE',
         terminationDate: null,
         teacherId: { not: null }
