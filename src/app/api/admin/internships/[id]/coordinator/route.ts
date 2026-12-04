@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { createAuditTrailEntry, auditActions } from '@/lib/audit-trail';
 import { getSystemUserId } from '@/lib/system-user';
+import { getActiveEducationYearId } from '@/lib/education-year';
 
 export async function PUT(
   request: NextRequest,
@@ -47,10 +48,13 @@ export async function PUT(
       );
     }
 
-    // Aynı işletmedeki tüm aktif stajları bul
+    // Aynı işletmedeki aktif eğitim yılına ait tüm aktif ve arşivlenmemiş stajları bul
+    const activeEducationYearId = await getActiveEducationYearId();
     const companyInternships = await prisma.staj.findMany({
       where: {
         companyId: currentInternship.companyId,
+        educationYearId: activeEducationYearId,
+        archived: false,
         status: 'ACTIVE'
       },
       include: {
@@ -62,8 +66,17 @@ export async function PUT(
     // Get system user ID before transaction
     const systemUserId = await getSystemUserId();
 
-    // Transaction ile tüm stajları güncelle
+    // Transaction ile işletme koordinatörünü ve tüm stajları birlikte güncelle
     const result = await prisma.$transaction(async (tx) => {
+      // İşletme kartındaki koordinatörü de güncelle
+      await tx.companyProfile.update({
+        where: { id: currentInternship.companyId },
+        data: {
+          teacherId,
+          teacherAssignedAt: new Date()
+        }
+      });
+
       // Tüm stajları yeni koordinatöre ata
       const updatedInternships = await Promise.all(
         companyInternships.map(async (internship) => {

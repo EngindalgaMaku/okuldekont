@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { validateAuthAndRole } from "@/middleware/auth";
+import { getActiveEducationYearId } from "@/lib/education-year";
 
 export async function GET(request: Request) {
   // KRİTİK: Şirket verileri - SADECE ADMIN
@@ -108,12 +109,14 @@ export async function GET(request: Request) {
       whereCondition.AND = conditions;
     }
 
+    const activeEducationYearId = await getActiveEducationYearId();
+
     // Get total count for pagination
     const totalCount = await prisma.companyProfile.count({
       where: whereCondition,
     });
 
-    // Get companies with pagination (include internship coordinators)
+    // Get companies with pagination (include active-year non-archived internship coordinators)
     const companies = await prisma.companyProfile.findMany({
       where: whereCondition,
       include: {
@@ -125,6 +128,8 @@ export async function GET(request: Request) {
         stajlar: {
           where: {
             status: "ACTIVE",
+            archived: false,
+            educationYearId: activeEducationYearId,
           },
           select: {
             studentId: true,
@@ -148,12 +153,15 @@ export async function GET(request: Request) {
 
     // Transform data to match expected interface
     const transformedCompanies = companies.map((company) => {
-      // Determine the coordinator: prioritize company's assigned teacher, then most frequent internship coordinator
-      let coordinatorTeacher = company.teacher;
+      // Determine the coordinator: prioritize active internship coordinator (source of truth), fallback to company.teacher
+      let coordinatorTeacher: { id: string; name: string; surname: string } | null = null;
 
-      if (!coordinatorTeacher && company.stajlar.length > 0) {
-        // Count occurrences of each coordinator
-        const coordinatorCounts = new Map();
+      if (company.stajlar.length > 0) {
+        // Count occurrences of each coordinator among active internships
+        const coordinatorCounts = new Map<
+          string,
+          { teacher: { id: string; name: string; surname: string }; count: number }
+        >();
         company.stajlar.forEach((staj) => {
           if (staj.teacher) {
             const teacherKey = staj.teacher.id;
@@ -164,13 +172,17 @@ export async function GET(request: Request) {
           }
         });
 
-        // Get the coordinator with most students
+        // Get the coordinator with most active students
         if (coordinatorCounts.size > 0) {
           const mostActiveCoordinator = Array.from(
             coordinatorCounts.values()
           ).sort((a, b) => b.count - a.count)[0];
           coordinatorTeacher = mostActiveCoordinator.teacher;
         }
+      }
+
+      if (!coordinatorTeacher && company.teacher) {
+        coordinatorTeacher = company.teacher;
       }
 
       // Unique öğrenci ID'lerini topla (aynı öğrenci hem direkt hem stajda olabilir)

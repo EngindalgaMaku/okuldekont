@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getSystemUserId } from '@/lib/system-user'
+import { getActiveEducationYearId } from '@/lib/education-year'
 
 export async function POST(
   request: NextRequest,
@@ -40,17 +41,25 @@ export async function POST(
       })
 
 
-      // Find active internships for this company to update history
+      // Find active internships for this company in active education year to update history
+      const activeEducationYearId = await getActiveEducationYearId()
       const activeInternships = await prisma.staj.findMany({
         where: {
           companyId,
+          educationYearId: activeEducationYearId,
+          archived: false,
           status: 'ACTIVE'
         }
       })
 
-      // Aktif stajların koordinatörünü de işletmenin yeni koordinatörüyle eşitle
+      // Aktif eğitim yılındaki aktif stajların koordinatörünü de işletmenin yeni koordinatörüyle eşitle
       await prisma.staj.updateMany({
-        where: { companyId, status: 'ACTIVE' },
+        where: {
+          companyId,
+          educationYearId: activeEducationYearId,
+          archived: false,
+          status: 'ACTIVE'
+        },
         data: { teacherId: teacherId || null }
       })
 
