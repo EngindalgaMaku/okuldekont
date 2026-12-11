@@ -17,6 +17,7 @@ import {
   History,
   TestTube2,
   Database,
+  CalendarX,
 } from "lucide-react";
 
 interface Tool {
@@ -94,6 +95,15 @@ const tools: Tool[] = [
     href: "/admin/araclar/dekont-dosya-yedek",
     color: "text-purple-600",
     bgColor: "bg-purple-50 hover:bg-purple-100",
+  },
+  {
+    id: "fesih-tarihleri",
+    title: "Fesih Tarihi Boş Stajlar",
+    description: "Feshedilmiş ama fesih tarihi kaydedilmemiş stajları bulun ve düzeltin",
+    icon: CalendarX,
+    href: "/admin/araclar/fesih-tarihleri",
+    color: "text-rose-600",
+    bgColor: "bg-rose-50 hover:bg-rose-100",
   },
   {
     id: "veritabani-yonetimi",
