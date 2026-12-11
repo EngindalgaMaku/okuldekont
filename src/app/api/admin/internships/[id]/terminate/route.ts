@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { getSystemUserId } from '@/lib/system-user';
 
 export async function POST(
   request: NextRequest,
@@ -7,11 +8,11 @@ export async function POST(
 ) {
   const { id } = await params;
   try {
-    const { reason, notes, documentId, terminatedBy, terminationDate } = await request.json();
+    const { reason, notes, documentId, terminatedBy: requestedTerminatedBy, terminationDate } = await request.json();
 
-    if (!reason || !terminatedBy) {
+    if (!reason) {
       return NextResponse.json(
-        { error: 'Fesih nedeni ve fesihi yapan kişi bilgisi zorunludur' },
+        { error: 'Fesih nedeni zorunludur' },
         { status: 400 }
       );
     }
@@ -63,17 +64,11 @@ export async function POST(
       }
     }
 
-    // Verify terminator exists
-    const terminator = await prisma.user.findUnique({
-      where: { id: terminatedBy }
-    });
-
-    if (!terminator) {
-      return NextResponse.json(
-        { error: 'Fesihi yapan kullanıcı bulunamadı' },
-        { status: 404 }
-      );
-    }
+    // Fesihi yapan kullanıcı bulunamazsa (ör. eski ekranlardan gelen sahte id) sistem kullanıcısına düş
+    const terminator = requestedTerminatedBy
+      ? await prisma.user.findUnique({ where: { id: requestedTerminatedBy } })
+      : null;
+    const terminatedBy = terminator ? terminator.id : await getSystemUserId();
 
     // Use provided termination date or current date
     const finalTerminationDate = terminationDate ? new Date(terminationDate) : new Date();

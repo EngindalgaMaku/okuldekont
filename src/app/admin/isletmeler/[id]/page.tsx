@@ -675,6 +675,7 @@ export default function IsletmeDetayPage() {
     notes?: string;
     documentId?: string;
     terminatedBy: string;
+    terminationDate?: string;
   }) => {
     if (!selectedInternship) return
 
@@ -685,10 +686,11 @@ export default function IsletmeDetayPage() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          terminationReason: data.reason,
-          terminationNotes: data.notes,
-          terminationDocumentId: data.documentId,
+          reason: data.reason,
+          notes: data.notes,
+          documentId: data.documentId || undefined,
           terminatedBy: data.terminatedBy,
+          terminationDate: data.terminationDate,
         }),
       })
 

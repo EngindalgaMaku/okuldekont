@@ -64,7 +64,19 @@ async function handleInternshipUpdate(
 ) {
   const { id } = await params;
   try {
-    const { status, teacherId, companyId, startDate, endDate, performedBy, reason, notes } = await request.json();
+    const {
+      status,
+      teacherId,
+      companyId,
+      startDate,
+      endDate,
+      performedBy,
+      reason,
+      notes,
+      terminationDate,
+      terminationReason,
+      terminationNotes
+    } = await request.json();
 
     // Get real system user ID if performedBy not provided
     const realPerformedBy = performedBy || await getSystemUserId();
@@ -98,6 +110,17 @@ async function handleInternshipUpdate(
     if (companyId !== undefined) updateData.companyId = companyId;
     if (startDate !== undefined) updateData.startDate = new Date(startDate);
     if (endDate !== undefined) updateData.endDate = new Date(endDate);
+
+    // Fesih: tarih, neden ve notlar staj kaydına yazılmalı (önceden bu alanlar yok sayılıyordu)
+    const isTerminating = status === 'TERMINATED' && currentInternship.status !== 'TERMINATED';
+    if (isTerminating) {
+      updateData.terminationDate = terminationDate ? new Date(terminationDate) : new Date();
+      updateData.terminatedBy = realPerformedBy;
+      if (terminationReason !== undefined) updateData.terminationReason = terminationReason || null;
+      if (terminationNotes !== undefined) updateData.terminationNotes = terminationNotes || null;
+    } else if (terminationDate !== undefined && (status ?? currentInternship.status) === 'TERMINATED') {
+      updateData.terminationDate = terminationDate ? new Date(terminationDate) : null;
+    }
 
     // Determine the action type based on what's being updated
     let action: string = auditActions.UPDATED;
@@ -217,6 +240,31 @@ async function handleInternshipUpdate(
           }
         });
 
+        if (isTerminating) {
+          // Öğrencinin işletme bağlantısını kaldır (fesih endpoint'i ile aynı davranış)
+          await tx.student.update({
+            where: { id: currentInternship.studentId },
+            data: { companyId: null }
+          });
+
+          const remainingActiveInternships = await tx.staj.count({
+            where: {
+              companyId: currentInternship.companyId,
+              educationYearId: currentInternship.educationYearId,
+              archived: false,
+              status: 'ACTIVE',
+              id: { not: id }
+            }
+          });
+
+          if (remainingActiveInternships === 0) {
+            await tx.companyProfile.update({
+              where: { id: currentInternship.companyId },
+              data: { teacherId: null, teacherAssignedAt: null }
+            });
+          }
+        }
+
         // Create audit trail history record
         await tx.internshipHistory.create({
           data: {
@@ -227,12 +275,17 @@ async function handleInternshipUpdate(
               teacherId: currentInternship.teacherId,
               companyId: currentInternship.companyId,
               startDate: currentInternship.startDate,
-              endDate: currentInternship.endDate
+              endDate: currentInternship.endDate,
+              terminationDate: currentInternship.terminationDate
             }),
             newData: JSON.stringify(updateData),
             performedBy: realPerformedBy,
-            reason: reason || `Staj durumu güncellendi: ${action}`,
-            notes
+            reason: reason || (isTerminating && terminationReason
+              ? `Staj fesih edildi: ${terminationReason}`
+              : `Staj durumu güncellendi: ${action}`),
+            notes: notes ?? (isTerminating
+              ? `Fesih Tarihi: ${updateData.terminationDate.toLocaleDateString('tr-TR')}${terminationNotes ? ` | Notlar: ${terminationNotes}` : ''}`
+              : undefined)
           }
         });
 
