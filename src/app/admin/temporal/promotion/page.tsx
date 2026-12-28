@@ -41,11 +41,11 @@ export default function PromotionPage() {
   const [previewLoading, setPreviewLoading] = useState(false)
   const [promoting, setPromoting] = useState(false)
   const [preview, setPreview] = useState<PromotionPreview[]>([])
+  const [notEnrolled, setNotEnrolled] = useState<string[]>([])
   const [promotionResults, setPromotionResults] = useState<any>(null)
   const [selectedEducationYear, setSelectedEducationYear] = useState('')
   const [targetEducationYear, setTargetEducationYear] = useState('')
   const [educationYears, setEducationYears] = useState<any[]>([])
-  const [withoutEnrollment, setWithoutEnrollment] = useState(0)
   const [showConfirmModal, setShowConfirmModal] = useState(false)
 
   const fetchEducationYears = async () => {
@@ -87,13 +87,16 @@ export default function PromotionPage() {
 
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Önizleme oluşturulamadı')
+
       setPreview(data.preview || [])
-      setWithoutEnrollment(data.without_enrollment_count || 0)
-      if (!data.preview?.length) toast.error('Bu eğitim yılında yükseltilecek aktif öğrenci kaydı yok')
+      setNotEnrolled(data.not_enrolled || [])
+      if (!data.preview?.length) {
+        toast.error('Bu eğitim yılında yükseltilecek aktif sınıf kaydı yok')
+      }
       setPromotionResults(null)
     } catch (error) {
       console.error('Önizleme oluşturma hatası:', error)
-      toast.error((error as Error).message)
+      toast.error((error as Error).message || 'Önizleme oluşturulurken bir hata oluştu')
     }
     setPreviewLoading(false)
   }
@@ -125,12 +128,13 @@ export default function PromotionPage() {
 
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Sınıf yükseltme başarısız')
+
       setPromotionResults(data)
       setPreview([])
       setShowConfirmModal(false)
     } catch (error) {
       console.error('Sınıf yükseltme hatası:', error)
-      toast.error((error as Error).message)
+      toast.error((error as Error).message || 'Sınıf yükseltme sırasında bir hata oluştu')
     }
     setPromoting(false)
   }
@@ -265,10 +269,15 @@ export default function PromotionPage() {
           </div>
         </div>
 
-        {withoutEnrollment > 0 && (
-          <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 mb-8 text-sm text-amber-800">
-            <strong>{withoutEnrollment}</strong> öğrencinin hiçbir eğitim yılında sınıf kaydı yok. Bu öğrenciler
-            yükseltmeye girmez; öğrenci kartını açıp kaydettiğinizde aktif yıl için kayıt oluşur.
+        {notEnrolled.length > 0 && (
+          <div className="bg-orange-50 border border-orange-200 rounded-2xl p-6 mb-8">
+            <h3 className="font-medium text-orange-900 mb-2">
+              {notEnrolled.length} öğrencinin sınıf kaydı yok, yükseltmeye girmeyecek
+            </h3>
+            <p className="text-sm text-orange-800 mb-2">
+              Öğrenciyi Öğrenciler sayfasından açıp kaydettiğinizde aktif yıl için sınıf kaydı oluşur.
+            </p>
+            <p className="text-sm text-orange-700 max-h-32 overflow-y-auto">{notEnrolled.join(', ')}</p>
           </div>
         )}
 
@@ -373,11 +382,17 @@ export default function PromotionPage() {
               </div>
             </div>
 
+            {promotionResults.already_enrolled_count > 0 && (
+              <p className="text-sm text-gray-700 mb-4">
+                {promotionResults.already_enrolled_count} öğrenci hedef yıla daha önce kaydedilmişti, o kayıtlar korundu.
+              </p>
+            )}
+
             {promotionResults.errors?.length > 0 && (
-              <div className="bg-red-50 rounded-lg p-4 border border-red-200 mb-4 text-sm text-red-800">
-                <h4 className="font-medium mb-2">Yükseltilemeyen öğrenciler ({promotionResults.errors.length})</h4>
-                {promotionResults.errors.map((e: any, i: number) => (
-                  <div key={i}>{e.studentName}: {e.error}</div>
+              <div className="bg-red-50 border border-red-200 rounded-lg p-4 mb-4 text-sm text-red-800">
+                <p className="font-medium mb-1">Yükseltilemeyen öğrenciler:</p>
+                {promotionResults.errors.map((e: any) => (
+                  <p key={e.studentId}>{e.studentName}: {e.error}</p>
                 ))}
               </div>
             )}

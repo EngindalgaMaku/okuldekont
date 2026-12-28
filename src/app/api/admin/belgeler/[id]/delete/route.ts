@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { unlink } from 'fs/promises'
-import path from 'path'
+import { removeUploadedFile } from '@/lib/upload-files'
 
 export async function DELETE(
   request: NextRequest,
@@ -22,19 +21,11 @@ export async function DELETE(
       )
     }
 
-    // Dosyayı sil
-    try {
-      const filePath = path.join(process.cwd(), 'public', belge.dosyaUrl)
-      await unlink(filePath)
-    } catch (error) {
-      console.warn('Dosya silinemedi:', error)
-      // Dosya silinmese bile database'den belgeyi sil
-    }
-
     // Database'den belgeyi sil
     await prisma.belge.delete({
       where: { id }
     })
+    await removeUploadedFile('belgeler', belge.dosyaUrl)
 
     return NextResponse.json({
       success: true,

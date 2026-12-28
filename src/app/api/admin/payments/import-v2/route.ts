@@ -2,12 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import * as XLSX from "xlsx";
 import { v4 as uuidv4 } from "uuid";
-import { getCurrentUserId } from "@/lib/current-user";
+import { getActingUserId } from "@/lib/acting-user";
+import { educationYearOfMonth } from "@/lib/staj-period";
 import {
-  createStudentMatcher,
-  resolvePaymentTarget,
+  companyNamesMatch,
+  findCompanyByName,
+  findStajForPayment,
+  matchStudent,
 } from "@/lib/payment-matching";
-import { educationYearCoversPeriod } from "@/lib/staj-period";
 import {
   ExcelFormatDetector,
   ExcelFormatType,
@@ -16,6 +18,16 @@ import {
   ExcelAdapterFactory,
   enhanceMESEMColumnDetection,
 } from "@/lib/excel-format-adapters";
+
+/** "Satır 12: ..." metnini ekranın beklediği satır + mesaj biçimine ayırır. */
+function toRowMessage(text: string) {
+  const match = text.match(/^Satır (\d+): ([\s\S]*)$/);
+  return {
+    row: match ? Number(match[1]) : null,
+    field: "general",
+    message: match ? match[2] : text,
+  };
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -133,97 +145,103 @@ export async function POST(request: NextRequest) {
     const errors: string[] = [...adapterResult.errors];
     let successCount = 0;
 
-    // PERFORMANCE OPTIMIZATION: Fetch all students ONCE
-    const allStudents = await prisma.student.findMany({
-      select: {
-        id: true,
-        name: true,
-        surname: true,
-        tcNo: true,
-        number: true,
-        className: true,
-        alan: {
-          select: { name: true },
-        },
-      },
-    });
+    const warnings: string[] = [];
+    const importedBy = await getActingUserId(request);
 
-    // Ödeme ayı geçmiş bir döneme ait olabilir; bu yüzden tüm yılların stajları alınır
-    const [allStajlar, allCompanies, educationYears, importedBy] =
+    const [allStudents, allStajlar, allCompanies, educationYears] =
       await Promise.all([
-        prisma.staj.findMany({
+        prisma.student.findMany({
           select: {
             id: true,
-            studentId: true,
-            companyId: true,
-            teacherId: true,
-            educationYearId: true,
-            startDate: true,
-            endDate: true,
-            terminationDate: true,
-            status: true,
-            company: { select: { name: true } },
-            teacher: { select: { name: true, surname: true } },
-            educationYear: { select: { year: true } },
+            name: true,
+            surname: true,
+            tcNo: true,
+            number: true,
+            className: true,
+            alan: { select: { name: true } },
           },
         }),
+        prisma.staj.findMany({ include: { company: true, teacher: true } }),
         prisma.companyProfile.findMany({ select: { id: true, name: true } }),
         prisma.egitimYili.findMany({ select: { id: true, year: true } }),
-        getCurrentUserId(),
       ]);
 
-    const stajlarByStudent = new Map<string, typeof allStajlar>();
+    const stajlarByStudentId = new Map<string, typeof allStajlar>();
     for (const staj of allStajlar) {
-      const list = stajlarByStudent.get(staj.studentId);
+      const list = stajlarByStudentId.get(staj.studentId);
       if (list) list.push(staj);
-      else stajlarByStudent.set(staj.studentId, [staj]);
+      else stajlarByStudentId.set(staj.studentId, [staj]);
     }
 
-    const periodYearId =
-      educationYears.find((y) =>
-        educationYearCoversPeriod(y.year, monthOverride, yearOverride)
+    // Ödeme, aktarımın yapıldığı yıla değil ait olduğu aya göre eğitim yılına yazılır
+    const monthEducationYearId =
+      educationYears.find(
+        (y) => y.year === educationYearOfMonth(monthOverride, yearOverride)
       )?.id ?? activeEducationYear.id;
 
-    const findStudent = createStudentMatcher(allStudents);
+    const processedStudentIds = new Set<string>();
 
     // Process each student from the Excel file
     for (const studentData of adapterResult.data) {
       try {
-        const student = findStudent(studentData);
+        const studentMatch = matchStudent(studentData, allStudents);
+        if (!studentMatch.match) {
+          errors.push(`Satır ${studentData.rowNumber}: ${studentMatch.error}`);
+          continue;
+        }
+        const student = studentMatch.match;
+        const studentLabel = `${student.name} ${student.surname}`;
 
-        if (!student) {
-          const fullName = `${studentData.studentName} ${studentData.studentSurname}`;
+        if (processedStudentIds.has(student.id)) {
           errors.push(
-            `Satır ${studentData.rowNumber}: Öğrenci bulunamadı veya aynı adda birden fazla öğrenci var (${fullName})`
+            `Satır ${studentData.rowNumber}: ${studentLabel} dosyada birden fazla kez geçiyor, yalnızca ilk satır kaydedildi`
           );
           continue;
         }
 
-        const target = resolvePaymentTarget({
-          stajlar: stajlarByStudent.get(student.id) ?? [],
-          companies: allCompanies,
-          companyName: studentData.companyName,
-          month: monthOverride,
-          year: yearOverride,
-        });
-
-        if (!target) {
+        const { staj, ambiguous } = findStajForPayment(
+          stajlarByStudentId.get(student.id) ?? [],
+          monthOverride,
+          yearOverride,
+          studentData.companyName
+        );
+        if (ambiguous) {
           errors.push(
-            `Satır ${studentData.rowNumber}: ${student.name} ${
-              student.surname
-            } için bu aya ait staj veya işletme bulunamadı${
-              studentData.companyName ? ` (${studentData.companyName})` : ""
-            }, ödeme aktarılmadı`
+            `Satır ${studentData.rowNumber}: ${studentLabel} bu ay birden fazla işletmede staj yapmış, Excel'deki işletme adı (${
+              studentData.companyName || "boş"
+            }) hiçbiriyle eşleşmedi`
           );
           continue;
         }
 
-        const { companyId, staj } = target;
-        const stajId = staj?.id ?? null;
-        const teacherId = staj?.teacherId ?? null;
+        const companyId =
+          staj?.companyId ??
+          findCompanyByName(allCompanies, studentData.companyName)?.id;
+        if (!companyId) {
+          errors.push(
+            `Satır ${studentData.rowNumber}: ${studentLabel} için bu ayı kapsayan staj yok ve işletme (${
+              studentData.companyName || "boş"
+            }) sistemde bulunamadı`
+          );
+          continue;
+        }
+
+        if (
+          staj &&
+          studentData.companyName &&
+          !companyNamesMatch(studentData.companyName, staj.company.name)
+        ) {
+          warnings.push(
+            `Satır ${studentData.rowNumber}: ${studentLabel} için Excel'de "${studentData.companyName}" yazıyor, kayıtlı stajı olan "${staj.company.name}" kullanıldı`
+          );
+        }
+
+        const stajId: string | null = staj?.id ?? null;
+        const teacherId: string | null = staj?.teacherId ?? null;
         const teacherName = staj?.teacher
           ? `${staj.teacher.name} ${staj.teacher.surname}`
           : studentData.coordinatorTeacher || undefined;
+        const educationYearId = staj?.educationYearId ?? monthEducationYearId;
 
         // Notes formatting
         const notes =
@@ -261,10 +279,15 @@ export async function POST(request: NextRequest) {
               amount: studentData.amount,
               importSource: file.name,
               importBatch,
+              importedBy,
+              importedAt: new Date(),
               companyId,
               stajId,
               teacherId,
-              educationYearId: staj?.educationYearId ?? periodYearId,
+              educationYearId,
+              studentName: studentData.studentName,
+              studentSurname: studentData.studentSurname,
+              studentTcNo: studentData.studentTcNo || student.tcNo,
               studentNumber:
                 studentData.studentNo ||
                 student.number ||
@@ -284,6 +307,7 @@ export async function POST(request: NextRequest) {
               notes,
             },
           });
+          processedStudentIds.add(student.id);
           successCount++;
           continue;
         }
@@ -296,7 +320,7 @@ export async function POST(request: NextRequest) {
             companyId,
             teacherId,
             stajId,
-            educationYearId: staj?.educationYearId ?? periodYearId,
+            educationYearId,
             month: monthOverride,
             year: yearOverride,
             amount: studentData.amount,
@@ -321,6 +345,7 @@ export async function POST(request: NextRequest) {
           },
         });
 
+        processedStudentIds.add(student.id);
         successCount++;
       } catch (error) {
         console.error(`❌ Row error:`, error);
@@ -351,7 +376,9 @@ export async function POST(request: NextRequest) {
       success: true,
       message: `${
         MONTHS[monthOverride - 1]
-      } ${yearOverride} dönemi için ${successCount} ödeme kaydı başarıyla içe aktarıldı (${
+      } ${yearOverride} dönemi için ${successCount} ödeme kaydı içe aktarıldı${
+        errors.length > 0 ? `, ${errors.length} satır kaydedilmedi` : ""
+      } (${
         formatDetection.type
       } formatı)`,
       details: {
@@ -361,11 +388,8 @@ export async function POST(request: NextRequest) {
         totalRecords: adapterResult.totalRows,
         successCount,
         errorCount: errors.length,
-        errors: errors.map((error, index) => ({
-          row: index + 2,
-          field: "general",
-          message: error,
-        })),
+        errors: errors.map(toRowMessage),
+        warnings: warnings.map(toRowMessage),
       },
     });
   } catch (error) {

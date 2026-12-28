@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { getCurrentUserId } from '@/lib/current-user'
+import { getActingUserId } from '@/lib/acting-user'
 
 export async function GET(
   request: NextRequest,
@@ -69,6 +69,8 @@ export async function PUT(
     const { id } = await params
     const data = await request.json()
     
+    const actingUserId = await getActingUserId(request)
+
     // Get current company data for comparison
     const currentCompany = await prisma.companyProfile.findUnique({
       where: { id }
@@ -109,18 +111,18 @@ export async function PUT(
       const currentValue = (currentCompany as any)[field]
       const newValue = data[field]
       
-      // Gönderilmeyen alan güncellenmez, geçmişe de yazılmaz
-      if (newValue !== undefined && currentValue !== newValue) {
+      // Formda gönderilmeyen alan değişmemiştir; null ile boş metin aynı sayılır
+      if (newValue !== undefined && (currentValue ?? '') !== (newValue ?? '')) {
+        // PIN değişikliği kaydedilir ama değeri geçmişe yazılmaz
+        const isSecret = field === 'pin'
         changes.push({
           fieldName: field,
           changeType,
-          previousValue: currentValue,
-          newValue: newValue
+          previousValue: isSecret ? '****' : currentValue,
+          newValue: isSecret ? '****' : newValue
         })
       }
     })
-
-    const changedBy = await getCurrentUserId()
 
     // Update company and create history records in a transaction
     const result = await prisma.$transaction(async (tx) => {
@@ -141,7 +143,7 @@ export async function PUT(
           stateContributionRequest: data.stateContributionRequest,
           masterTeacherName: data.masterTeacherName,
           masterTeacherPhone: data.masterTeacherPhone,
-          lateSubmissionAllowed: data.lateSubmissionAllowed ?? false,
+          lateSubmissionAllowed: data.lateSubmissionAllowed ?? undefined,
         },
       })
 
@@ -166,10 +168,10 @@ export async function PUT(
               companyId: id,
               changeType: change.changeType as any,
               fieldName: change.fieldName,
-              previousValue: change.previousValue ? String(change.previousValue) : null,
-              newValue: change.newValue ? String(change.newValue) : null,
+              previousValue: change.previousValue != null ? String(change.previousValue) : null,
+              newValue: change.newValue != null ? String(change.newValue) : null,
               validFrom: now,
-              changedBy,
+              changedBy: actingUserId,
               reason: 'Admin tarafından güncellendi'
             }
           })

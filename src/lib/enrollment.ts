@@ -1,6 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { getActiveEducationYear } from '@/lib/education-year'
-import { gradeTypeOf, parseGrade } from '@/lib/class-grade'
+import { parseClassName } from '@/lib/class-name'
 
 /** Yeni öğrencilere aktif dönem için kayıt açar; sınıfı okunamayanları ve kaydı olanları atlar. */
 export async function enrollStudents(students: { id: string; className: string; classId: string | null }[]) {
@@ -8,7 +8,7 @@ export async function enrollStudents(students: { id: string; className: string; 
   if (!year) return
 
   const data = students.flatMap((s) => {
-    const grade = parseGrade(s.className)
+    const { grade, gradeType } = parseClassName(s.className)
     return grade === null
       ? []
       : [{
@@ -17,7 +17,7 @@ export async function enrollStudents(students: { id: string; className: string; 
           classId: s.classId,
           className: s.className,
           grade,
-          gradeType: gradeTypeOf(s.className),
+          gradeType,
         }]
   })
   await prisma.studentEnrollment.createMany({ data, skipDuplicates: true })

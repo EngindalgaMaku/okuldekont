@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { getCurrentUserId } from '@/lib/current-user'
 
 export async function POST(
   request: NextRequest,
@@ -24,7 +23,7 @@ export async function POST(
         status: 'REJECTED',
         redNedeni: reason.trim(),
         onaylanmaTarihi: null,
-        onaylayanId: await getCurrentUserId()
+        onaylayanId: null
       }
     })
 

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getStudentInternshipHistory } from '@/lib/audit-trail';
+import { getActingUserId } from '@/lib/acting-user';
+import { InternshipRuleError, deleteInternship } from '@/lib/internship-rules';
 
 export async function GET(
   request: NextRequest,
@@ -151,6 +153,7 @@ export async function POST(
       return NextResponse.json({ error: 'Aktif eğitim yılı bulunamadı' }, { status: 400 });
     }
 
+    const actingUserId = await getActingUserId(request);
     const created = await prisma.staj.create({
       data: {
         studentId,
@@ -159,7 +162,17 @@ export async function POST(
         startDate: start,
         endDate: end,
         educationYearId: eduYearId,
-        status: 'TERMINATED'
+        status: 'TERMINATED',
+        lastModifiedBy: actingUserId,
+        lastModifiedAt: new Date(),
+        history: {
+          create: {
+            action: 'CREATED',
+            newData: JSON.stringify({ companyId, teacherId, startDate: start, endDate: end, educationYearId: eduYearId, status: 'TERMINATED' }),
+            performedBy: actingUserId,
+            reason: 'Geçmiş staj kaydı eklendi'
+          }
+        }
       },
       include: { company: true, teacher: true }
     });
@@ -199,7 +212,7 @@ export async function PUT(
       end = new Date(endDate);
       if (isNaN(end.getTime())) return NextResponse.json({ error: 'Geçersiz bitiş tarihi' }, { status: 400 });
     }
-    if (start && end && end < start) {
+    if ((end ?? staj.endDate) < (start ?? staj.startDate)) {
       return NextResponse.json({ error: 'Bitiş tarihi başlangıçtan önce olamaz' }, { status: 400 });
     }
 
@@ -219,6 +232,7 @@ export async function PUT(
       return NextResponse.json({ error: 'Tarih aralığı başka bir staj ile çakışıyor' }, { status: 400 });
     }
 
+    const actingUserId = await getActingUserId(request);
     const updated = await prisma.staj.update({
       where: { id: internshipId },
       data: {
@@ -226,6 +240,22 @@ export async function PUT(
         teacherId: teacherId ?? undefined,
         startDate: start ?? undefined,
         endDate: end ?? undefined,
+        lastModifiedBy: actingUserId,
+        lastModifiedAt: new Date(),
+        history: {
+          create: {
+            action: 'UPDATED',
+            previousData: JSON.stringify({ companyId: staj.companyId, teacherId: staj.teacherId, startDate: staj.startDate, endDate: staj.endDate }),
+            newData: JSON.stringify({
+              companyId: companyId ?? staj.companyId,
+              teacherId: teacherId ?? staj.teacherId,
+              startDate: start ?? staj.startDate,
+              endDate: end ?? staj.endDate
+            }),
+            performedBy: actingUserId,
+            reason: 'Geçmiş staj kaydı düzenlendi'
+          }
+        }
       },
       include: { company: true, teacher: true }
     });
@@ -250,19 +280,12 @@ export async function DELETE(
       return NextResponse.json({ error: 'studentId ve internshipId zorunludur' }, { status: 400 });
     }
 
-    const staj = await prisma.staj.findUnique({ where: { id: internshipId } });
-    if (!staj || staj.studentId !== studentId) {
-      return NextResponse.json({ error: 'Staj kaydı bulunamadı' }, { status: 404 });
-    }
-
-    if (staj.status === 'ACTIVE') {
-      return NextResponse.json({ error: 'Aktif staj silinemez. Önce feshedin veya tamamlayın.' }, { status: 400 });
-    }
-
-    // TODO: İlişkili dekont vb. var mı kontrol etmek istenirse burada yapılabilir
-    await prisma.staj.delete({ where: { id: internshipId } });
+    await deleteInternship(internshipId, await getActingUserId(request), 'Geçmiş staj kaydı silindi', studentId);
     return NextResponse.json({ success: true });
   } catch (error) {
+    if (error instanceof InternshipRuleError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
     console.error('Delete past internship error:', error);
     return NextResponse.json({ error: 'Geçmiş staj silinirken hata oluştu' }, { status: 500 });
   }

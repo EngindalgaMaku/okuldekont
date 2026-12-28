@@ -9,7 +9,6 @@ import {
   generateSecureFileName,
   quarantineFile,
 } from "@/lib/file-security";
-import { encryptFinancialData, decryptFinancialData } from "@/lib/encryption";
 import { getActiveEducationYearId } from "@/lib/education-year";
 
 export async function GET(
@@ -66,7 +65,7 @@ export async function GET(
       ay: dekont.month,
       yil: dekont.year,
       miktar: dekont.amount
-        ? Number(decryptFinancialData(dekont.amount.toString()))
+        ? Number(dekont.amount)
         : 0,
       aciklama: `Payment for ${dekont.student.name} ${dekont.student.surname}`,
       dosya_url: dekont.fileUrl,
@@ -275,14 +274,19 @@ export async function POST(
       }
     }
 
-    // Aynı ay için ek dekontlara sıradaki numarayı ver (stajId+ay+yıl+sıra benzersiz)
+    // Aynı ayın ikinci dekontu benzersizlik kuralına takılmasın diye sıra numarası verilir
     const lastDekont = await prisma.dekont.findFirst({
-      where: { stajId, month: ay, year: yil },
+      where: {
+        studentId: staj.studentId,
+        companyId,
+        month: ay,
+        year: yil,
+      },
       orderBy: { sequenceNumber: "desc" },
       select: { sequenceNumber: true },
     });
 
-    // Create the dekont with conditional teacherId and encrypted amount
+    // Create the dekont with conditional teacherId
     const dekontData: any = {
       stajId: stajId,
       studentId: staj.studentId,
@@ -290,7 +294,7 @@ export async function POST(
       month: ay,
       year: yil,
       sequenceNumber: (lastDekont?.sequenceNumber ?? 0) + 1,
-      amount: miktar || null, // Decimal sütun, şifreli metin kabul etmez
+      amount: miktar,
       fileUrl: fileUrl,
       status: "PENDING",
       paymentDate: new Date(),
@@ -315,7 +319,7 @@ export async function POST(
         ? `${student.name} ${student.surname}`
         : "Bilinmiyor",
       miktar: newDekont.amount
-        ? Number(decryptFinancialData(newDekont.amount.toString()))
+        ? Number(newDekont.amount)
         : null,
       odeme_tarihi: newDekont.paymentDate,
       onay_durumu:

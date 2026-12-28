@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { validateAuthAndRole } from '@/middleware/auth'
-import { gradeTypeOf, parseGrade } from '@/lib/class-grade'
+import { classKey, parseClassName } from '@/lib/class-name'
 
 export async function GET(
   request: NextRequest,
@@ -123,13 +123,7 @@ export async function PUT(
       where: { id },
       include: {
         enrollments: {
-          where: {
-            status: 'ACTIVE'
-          },
-          orderBy: {
-            enrollmentDate: 'desc'
-          },
-          take: 1
+          include: { educationYear: { select: { year: true } } }
         }
       }
     })
@@ -153,20 +147,19 @@ export async function PUT(
       )
     }
 
-    const newClassName = className.trim()
+    const trimmedClassName = className.trim()
     const newAlanId = alanId || currentStudent.alanId
-    const gradeType = gradeTypeOf(newClassName)
-    const classChanged = newClassName !== currentStudent.className || newAlanId !== currentStudent.alanId
-
+    const { grade, gradeType } = parseClassName(trimmedClassName)
     const now = new Date()
-    const currentEnrollment = currentStudent.enrollments[0]
 
     // Start transaction to update student and create enrollment history
     const result = await prisma.$transaction(async (tx) => {
-      // Sınıf kaydı bağlantısı sınıf adıyla birlikte değişmeli
-      const classId = classChanged
-        ? (await tx.class.findFirst({ where: { name: newClassName, alanId: newAlanId }, select: { id: true } }))?.id ?? null
-        : currentStudent.classId
+      const classes = await tx.class.findMany({
+        where: { alanId: newAlanId },
+        select: { id: true, name: true }
+      })
+      const classId =
+        classes.find((c) => classKey(c.name) === classKey(trimmedClassName))?.id ?? null
 
       // Update student basic info
       const updatedStudent = await tx.student.update({
@@ -174,7 +167,7 @@ export async function PUT(
         data: {
           name: name.trim(),
           surname: surname.trim(),
-          className: newClassName,
+          className: trimmedClassName,
           classId,
           number: number?.trim() || null,
           tcNo: tcNo?.trim() || null,
@@ -186,35 +179,48 @@ export async function PUT(
         }
       })
 
-      // Her öğrencinin bir eğitim yılında tek kaydı olur (studentId + educationYearId benzersiz).
-      // Yıl içindeki sınıf değişikliği mevcut kaydı günceller, yeni yıl için yeni kayıt açılır.
-      const yearEnrollment = await tx.studentEnrollment.findUnique({
-        where: { studentId_educationYearId: { studentId: id, educationYearId: activeEducationYear.id } }
-      })
-      const grade = parseGrade(newClassName) ?? yearEnrollment?.grade ?? currentEnrollment?.grade
+      // Öğrencinin her eğitim yılı için tek sınıf kaydı vardır. Sınıf değişikliği, öğrencinin
+      // devam eden kaydına işlenir; yeni kayıt yalnızca bu yılın kaydı hiç yoksa açılır.
+      const enrollments = currentStudent.enrollments
+      const thisYear = enrollments.find((e) => e.educationYearId === activeEducationYear.id)
+      const later = enrollments.find(
+        (e) => e.status === 'ACTIVE' && e.educationYear.year > activeEducationYear.year
+      )
+      const target = thisYear?.status === 'ACTIVE' ? thisYear : later
 
-      if (yearEnrollment) {
-        // Öğrenci yeni yıla şimdiden yükseltildiyse eski yılın kapanmış kaydına dokunma
-        const editable = yearEnrollment.status === 'ACTIVE' ? yearEnrollment : currentEnrollment
-        if (editable && editable.className !== newClassName) {
+      if (target) {
+        const enrollmentChanged =
+          target.className !== trimmedClassName ||
+          target.classId !== classId ||
+          target.gradeType !== gradeType ||
+          (grade !== null && target.grade !== grade)
+
+        if (enrollmentChanged) {
           await tx.studentEnrollment.update({
-            where: { id: editable.id },
-            data: { className: newClassName, classId, grade, gradeType }
+            where: { id: target.id },
+            data: {
+              className: trimmedClassName,
+              classId,
+              gradeType,
+              ...(grade !== null ? { grade } : {})
+            }
           })
         }
-      } else if (grade !== undefined) {
-        if (currentEnrollment) {
-          await tx.studentEnrollment.update({
-            where: { id: currentEnrollment.id },
-            data: { status: 'PROMOTED', promotionDate: now }
-          })
-        }
+      } else if (!thisYear && grade !== null) {
+        await tx.studentEnrollment.updateMany({
+          where: {
+            studentId: id,
+            status: 'ACTIVE',
+            educationYear: { year: { lt: activeEducationYear.year } }
+          },
+          data: { status: 'PROMOTED', promotionDate: now }
+        })
         await tx.studentEnrollment.create({
           data: {
             studentId: id,
             educationYearId: activeEducationYear.id,
+            className: trimmedClassName,
             classId,
-            className: newClassName,
             grade,
             gradeType,
             enrollmentDate: now,

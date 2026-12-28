@@ -16,6 +16,7 @@ import {
   generateSecureFileName,
   quarantineFile,
 } from "@/lib/file-security";
+import { removeUploadedFile } from "@/lib/upload-files";
 import { isDekontRequired } from "@/lib/company-utils";
 
 // Next.js cache'ini devre dışı bırak
@@ -648,39 +649,13 @@ export async function DELETE(
       );
     }
 
-    // Delete physical file if exists
-    if (dekont.fileUrl) {
-      try {
-        const fs = require("fs").promises;
-        const filePath = path.join(
-          process.cwd(),
-          dekont.fileUrl.replace(/^\//, "")
-        );
-
-        // Check if file exists before attempting to delete
-        try {
-          await fs.access(filePath);
-          await fs.unlink(filePath);
-        } catch (fileError) {
-          // File doesn't exist or cannot be deleted, continue anyway
-          console.warn(
-            "Dekont dosyası silinemedi veya bulunamadı:",
-            filePath,
-            fileError
-          );
-        }
-      } catch (error) {
-        console.error("Dosya silme hatası:", error);
-        // Continue with database deletion even if file deletion fails
-      }
-    }
-
     // Delete the dekont from database
     await prisma.dekont.delete({
       where: {
         id: dekontId,
       },
     });
+    await removeUploadedFile("dekontlar", dekont.fileUrl);
 
     return NextResponse.json({ success: true });
   } catch (error) {

@@ -1,8 +1,12 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getActiveEducationYearId } from "@/lib/education-year";
-import { auditInternshipCreation } from "@/lib/audit-trail";
-import { getCurrentUserId } from "@/lib/current-user";
+import { getActingUserId } from "@/lib/acting-user";
+import {
+  InternshipRuleError,
+  assertNoActiveInternship,
+  clip,
+} from "@/lib/internship-rules";
 import { validateAuthAndRole } from "@/middleware/auth";
 
 export async function GET(request: Request) {
@@ -367,10 +371,15 @@ export async function POST(request: Request) {
       });
     }
 
-    const realPerformedBy = await getCurrentUserId();
+    const realPerformedBy = await getActingUserId(request);
 
     // Use transaction to ensure both internship and history are created
     const result = await prisma.$transaction(async (prisma) => {
+      // Bir öğrencinin aynı yılda tek devam eden stajı olabilir
+      if (status === "ACTIVE") {
+        await assertNoActiveInternship(prisma, studentId, educationYearId);
+      }
+
       // Create internship
       const internshipData: any = {
         studentId,
@@ -403,15 +412,10 @@ export async function POST(request: Request) {
         },
       });
 
-      // Aktif staj, öğrenci ve işletme kartlarına da yansımalı
       if (status === "ACTIVE") {
         await prisma.student.update({
           where: { id: studentId },
           data: { companyId },
-        });
-        await prisma.companyProfile.updateMany({
-          where: { id: companyId, teacherId: null },
-          data: { teacherId, teacherAssignedAt: new Date() },
         });
       }
 
@@ -473,10 +477,12 @@ export async function POST(request: Request) {
               terminationNotes,
             }),
             performedBy: realPerformedBy,
-            reason: `Staj feshedildi: ${terminationReason}`,
-            notes: `Fesih Tarihi: ${terminationDateFormatted} | Neden: ${terminationReason}${
-              terminationNotes ? ` | Notlar: ${terminationNotes}` : ""
-            }`,
+            reason: clip(`Staj feshedildi: ${terminationReason}`),
+            notes: clip(
+              `Fesih Tarihi: ${terminationDateFormatted} | Neden: ${terminationReason}${
+                terminationNotes ? ` | Notlar: ${terminationNotes}` : ""
+              }`
+            ),
           },
         });
       }
@@ -569,6 +575,13 @@ export async function POST(request: Request) {
       },
     });
   } catch (error) {
+    if (error instanceof InternshipRuleError) {
+      // Ekranlar farklı alanları okuyor: hem error hem message döndürülür
+      return NextResponse.json(
+        { error: error.message, message: error.message },
+        { status: error.status }
+      );
+    }
     console.error("Internship creation error:", error);
     return NextResponse.json(
       { error: "Failed to create internship" },
@@ -642,7 +655,7 @@ export async function PATCH(request: Request) {
         );
       }
 
-      const performedBy = await getCurrentUserId();
+      const performedBy = await getActingUserId(request);
 
       // Update internship dates in transaction
       const result = await prisma.$transaction(async (prisma) => {

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
-import { getCurrentUserId } from '@/lib/current-user';
+import { getActingUserId } from '@/lib/acting-user';
 
 export async function GET(
   request: NextRequest,
@@ -90,8 +90,9 @@ export async function PUT(
       return NextResponse.json({ error: 'Öğretmen bulunamadı' }, { status: 404 });
     }
 
+    const actingUserId = await getActingUserId(request);
+
     // Transaction ile güncelleme ve geçmiş kaydı oluştur
-    const changedBy = await getCurrentUserId();
     const result = await prisma.$transaction(async (tx) => {
       const now = new Date();
       
@@ -182,7 +183,7 @@ export async function PUT(
             ) VALUES (
               ${historyId}, ${id}, ${change.changeType}, ${change.fieldName},
               ${change.previousValue || null}, ${change.newValue || null},
-              NOW(), ${changedBy}, ${change.reason || null}, 0
+              NOW(), ${actingUserId}, ${change.reason || null}, 0
             )
           `;
           

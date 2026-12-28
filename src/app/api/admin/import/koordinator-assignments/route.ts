@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getCurrentUserId } from "@/lib/current-user";
+import { getActingUserId } from "@/lib/acting-user";
 
 interface ImportRow {
   sinif: string;
@@ -54,7 +54,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const performedBy = await getCurrentUserId();
+    const performedBy = await getActingUserId(request);
 
     for (const row of data) {
       try {

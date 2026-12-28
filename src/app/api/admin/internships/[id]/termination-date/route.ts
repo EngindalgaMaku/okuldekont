@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { validateAuthAndRole } from "@/middleware/auth";
+import { getActingUserId } from "@/lib/acting-user";
+import {
+  InternshipRuleError,
+  assertTerminationDate,
+  parseDate,
+} from "@/lib/internship-rules";
 
 export async function PUT(
   request: NextRequest,
@@ -59,15 +65,30 @@ export async function PUT(
       );
     }
 
-    // Fesih tarihini güncelle
-    const updatedStaj = await prisma.staj.update({
-      where: { id },
-      data: {
-        terminationDate: new Date(terminationDate),
-        lastModifiedAt: new Date(),
-        lastModifiedBy: authResult.user?.id,
-      },
-    });
+    const newDate = parseDate(terminationDate, "Fesih tarihi");
+    assertTerminationDate(newDate, staj.startDate);
+    const actingUserId = await getActingUserId(request);
+
+    const [updatedStaj] = await prisma.$transaction([
+      prisma.staj.update({
+        where: { id },
+        data: {
+          terminationDate: newDate,
+          lastModifiedAt: new Date(),
+          lastModifiedBy: actingUserId,
+        },
+      }),
+      prisma.internshipHistory.create({
+        data: {
+          internshipId: id,
+          action: "UPDATED",
+          previousData: JSON.stringify({ terminationDate: staj.terminationDate }),
+          newData: JSON.stringify({ terminationDate: newDate }),
+          performedBy: actingUserId,
+          reason: "Fesih tarihi düzeltildi",
+        },
+      }),
+    ]);
 
     return NextResponse.json({
       success: true,
@@ -75,6 +96,12 @@ export async function PUT(
       data: updatedStaj,
     });
   } catch (error) {
+    if (error instanceof InternshipRuleError) {
+      return NextResponse.json(
+        { error: error.message },
+        { status: error.status }
+      );
+    }
     console.error("Fesih tarihi güncelleme hatası:", error);
     return NextResponse.json(
       { error: "Fesih tarihi güncellenirken bir hata oluştu" },

@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { writeFile, mkdir } from 'fs/promises'
 import path from 'path'
-import { validateAuthAndRole } from '@/middleware/auth'
 import { uniqueFileSuffix } from '@/utils/dekontNaming'
+import { validateAuthAndRole } from '@/middleware/auth'
 import { validateFileUpload, generateSecureFileName, quarantineFile } from '@/lib/file-security'
 
 // Next.js cache'ini devre dışı bırak
@@ -138,7 +138,7 @@ export async function POST(
       const bytes = await dosya.arrayBuffer()
       const buffer = Buffer.from(bytes)
       
-      await writeFile(filePath, buffer, { flag: 'wx' })
+      await writeFile(filePath, buffer, { flag: "wx" })
       
       // Log successful secure upload
     } catch (fileError) {

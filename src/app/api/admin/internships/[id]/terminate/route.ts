@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getCurrentUserId } from '@/lib/current-user';
-import { syncAfterInternshipEnd } from '@/lib/internship-links';
+import { getActingUserId } from '@/lib/acting-user';
+import {
+  InternshipRuleError,
+  assertTerminationDate,
+  clip,
+  parseDate,
+  releaseAfterTermination
+} from '@/lib/internship-rules';
 
 export async function POST(
   request: NextRequest,
@@ -65,14 +71,11 @@ export async function POST(
       }
     }
 
-    if (terminationDate && isNaN(new Date(terminationDate).getTime())) {
-      return NextResponse.json({ error: 'Geçersiz fesih tarihi' }, { status: 400 });
-    }
-
-    const terminatedBy = await getCurrentUserId();
+    const terminatedBy = await getActingUserId(request);
 
     // Use provided termination date or current date
-    const finalTerminationDate = terminationDate ? new Date(terminationDate) : new Date();
+    const finalTerminationDate = terminationDate ? parseDate(terminationDate, 'Fesih tarihi') : new Date();
+    assertTerminationDate(finalTerminationDate, currentInternship.startDate);
     const terminationDateFormatted = finalTerminationDate.toLocaleDateString('tr-TR');
 
     // Perform termination in transaction
@@ -98,7 +101,7 @@ export async function POST(
         }
       });
 
-      await syncAfterInternshipEnd(tx, currentInternship);
+      await releaseAfterTermination(tx, currentInternship);
 
       // Get terminator and teacher info for detailed history
       const terminatorInfo = await tx.user.findUnique({
@@ -140,8 +143,8 @@ export async function POST(
             }),
             validFrom: finalTerminationDate,
             changedBy: terminatedBy,
-            reason: `Staj fesih edildi: ${reason}`,
-            notes: `${currentInternship.student.name} ${currentInternship.student.surname} - ${companyName} stajı fesih edildi`
+            reason: clip(`Staj fesih edildi: ${reason}`),
+            notes: clip(`${currentInternship.student.name} ${currentInternship.student.surname} - ${companyName} stajı fesih edildi`)
           }
         });
       }
@@ -164,8 +167,8 @@ export async function POST(
             terminationNotes: notes || null
           }),
           performedBy: terminatedBy,
-          reason: `${companyName} işletmesinde staj fesih edildi`,
-          notes: `Fesih Tarihi: ${terminationDateFormatted} | Koordinatör: ${teacherName} | Fesih Eden: ${terminatorName} | Neden: ${reason}`
+          reason: clip(`${companyName} işletmesinde staj fesih edildi`),
+          notes: clip(`Fesih Tarihi: ${terminationDateFormatted} | Koordinatör: ${teacherName} | Fesih Eden: ${terminatorName} | Neden: ${reason}`)
         }
       });
 
@@ -179,6 +182,9 @@ export async function POST(
     });
 
   } catch (error) {
+    if (error instanceof InternshipRuleError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
     console.error('Termination error:', error);
     return NextResponse.json(
       { error: 'Staj fesih edilirken hata oluştu' },

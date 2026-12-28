@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { writeFile, mkdir } from 'fs/promises';
 import path from 'path';
-import { validateAuthAndRole } from '@/middleware/auth';
 import { uniqueFileSuffix } from '@/utils/dekontNaming';
+import { validateAuthAndRole } from '@/middleware/auth';
 import { validateFileUpload, generateSecureFileName, quarantineFile } from '@/lib/file-security';
 
 export async function GET(request: NextRequest) {
@@ -151,6 +151,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'İşletme bulunamadı' }, { status: 404 });
     }
 
+    // Kayıt açılmadan önce çağrılır: dosyası olmayan belge kaydı oluşmaz
+    const dosyayiKaydet = async (dosyaAdi: string) => {
+      const uploadDir = path.join(process.cwd(), 'public', 'uploads', 'belgeler');
+      await mkdir(uploadDir, { recursive: true });
+      const buffer = Buffer.from(await dosya.arrayBuffer());
+      await writeFile(path.join(uploadDir, dosyaAdi), buffer, { flag: 'wx' });
+    };
+
     let yeniDosyaAdi: string;
     let yukleyenKisi: string;
     let yeniBelge: any;
@@ -174,6 +182,8 @@ export async function POST(request: NextRequest) {
       // İşletme paneli ile tutarlı dosya isimlendirme
       yeniDosyaAdi = `${sanitizeName(belgeTuru)}_${sanitizeName(isletme.name)}_${sanitizeName(`${ogretmen.name}_${ogretmen.surname}`)}_${tarih}_${uniqueFileSuffix()}${fileExtension}`;
 
+      await dosyayiKaydet(yeniDosyaAdi);
+
       // Öğretmen belgesi için yeni Belge tablosunu kullan
       yeniBelge = await (prisma as any).belge.create({
         data: {
@@ -196,6 +206,8 @@ export async function POST(request: NextRequest) {
       // İşletme paneli ile tutarlı dosya isimlendirme
       yeniDosyaAdi = `${sanitizeName(belgeTuru)}_${sanitizeName(isletme.name)}_${sanitizeName(isletme.contact)}_${tarih}_${uniqueFileSuffix()}${fileExtension}`;
 
+      await dosyayiKaydet(yeniDosyaAdi);
+
       // İşletme belgesi için yeni Belge tablosunu kullan
       yeniBelge = await (prisma as any).belge.create({
         data: {
@@ -208,23 +220,6 @@ export async function POST(request: NextRequest) {
         }
       });
     }
-
-    // Dosyayı kaydet
-    const uploadDir = path.join(process.cwd(), 'public', 'uploads', 'belgeler');
-    
-    try {
-      await mkdir(uploadDir, { recursive: true });
-    } catch (error) {
-      // Klasör zaten varsa hata verme
-    }
-
-    const filePath = path.join(uploadDir, yeniDosyaAdi);
-    const bytes = await dosya.arrayBuffer();
-    const buffer = Buffer.from(bytes);
-    
-    await writeFile(filePath, buffer, { flag: 'wx' });
-
-    // Log successful secure upload
 
     // Dosya URL'si
     const dosyaUrl = `/uploads/belgeler/${yeniDosyaAdi}`;

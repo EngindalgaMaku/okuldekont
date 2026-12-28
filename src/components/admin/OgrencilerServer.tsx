@@ -1085,7 +1085,6 @@ export default function OgrencilerServer({
           fieldName,
           previousValue,
           newValue,
-          changedBy: "admin-user-temp", // Temporary admin user ID
           reason: "Öğrenci bilgileri güncellendi",
         }),
       });

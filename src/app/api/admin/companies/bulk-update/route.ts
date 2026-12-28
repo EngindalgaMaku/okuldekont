@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getCurrentUserId } from "@/lib/current-user";
+import { getActingUserId } from "@/lib/acting-user";
 import { getCompanyTypeLabel } from "@/lib/company-utils";
 import type { CompanyType } from "@/lib/company-utils";
 
@@ -53,7 +53,7 @@ export async function POST(request: Request) {
       details: [],
     };
 
-    const changedBy = await getCurrentUserId();
+    const changedBy = await getActingUserId(request);
 
     // Process each company
     for (const companyId of companyIds) {

@@ -1,120 +1,188 @@
-import { educationYearCoversPeriod, pickStajForPeriod, stajCoversPeriod, StajPeriod } from './staj-period'
+/**
+ * Ödeme listesindeki satırı öğrenci ve işletmeyle eşleştiren saf fonksiyonlar.
+ * İlke: emin olunamayan satır kaydedilmez, nedeni yöneticiye gösterilir.
+ */
+import { stajCoversMonth, type StajPeriod } from "@/lib/staj-period";
+import { classKey } from "@/lib/class-name";
 
-export function normalizeTurkishText(text: string | null | undefined): string {
-  if (!text) return ''
-  const map: Record<string, string> = {
-    İ: 'i', I: 'i', ı: 'i', Ğ: 'g', ğ: 'g', Ü: 'u', ü: 'u', Ş: 's', ş: 's', Ö: 'o', ö: 'o', Ç: 'c', ç: 'c',
-  }
-  return text
-    .replace(/[İIıĞğÜüŞşÖöÇç]/g, (c) => map[c])
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim()
+const TURKISH: Record<string, string> = {
+  ı: "i", ğ: "g", ü: "u", ş: "s", ö: "o", ç: "c", â: "a", î: "i", û: "u",
+};
+
+export function normalizeText(text: string | null | undefined): string {
+  return (text ?? "")
+    .toLocaleLowerCase("tr-TR")
+    .replace(/[ığüşöçâîû]/g, (ch) => TURKISH[ch])
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
 }
 
-const normalizeCompany = (name: string | null | undefined) =>
-  normalizeTurkishText(name).replace(/[^a-z0-9]+/g, ' ').trim()
+const compact = (text: string) => text.replace(/\s+/g, "");
 
-const MIN_PARTIAL_LENGTH = 5
-
-/** İşletme adları aynı mı, ya da biri diğerinin kısaltılmış hali mi? */
-export function companyNamesMatch(a: string | null | undefined, b: string | null | undefined): boolean {
-  const x = normalizeCompany(a)
-  const y = normalizeCompany(b)
-  if (!x || !y) return false
-  if (x === y) return true
-  const [short, long] = x.length <= y.length ? [x, y] : [y, x]
-  return short.length >= MIN_PARTIAL_LENGTH && ` ${long} `.includes(` ${short} `)
+/** Maskelenmiş ya da eksik TC numaraları eşleştirmede kullanılmaz. */
+export function fullTcNo(value: string | null | undefined): string | null {
+  const digits = (value ?? "").replace(/\s+/g, "");
+  return /^\d{11}$/.test(digits) ? digits : null;
 }
 
-/** Ada göre tek bir işletme bulur; birden çok aday varsa tahmin etmez, null döner. */
-export function findCompanyByName<T extends { id: string; name: string }>(
-  companies: T[],
-  name: string | null | undefined
-): T | null {
-  const target = normalizeCompany(name)
-  if (!target) return null
-  const exact = companies.filter((c) => normalizeCompany(c.name) === target)
-  if (exact.length > 0) return exact.length === 1 ? exact[0] : null
-  const partial = companies.filter((c) => companyNamesMatch(c.name, name))
-  return partial.length === 1 ? partial[0] : null
+/** Adlar aynı mı, ya da biri diğerinin ikinci adı eksik yazılmış hali mi? */
+export function personNamesMatch(a: string, b: string): boolean {
+  const first = normalizeText(a);
+  const second = normalizeText(b);
+  if (!first || !second) return false;
+  if (compact(first) === compact(second)) return true;
+
+  const wordsA = first.split(" ");
+  const wordsB = second.split(" ");
+  const [short, long] =
+    wordsA.length <= wordsB.length ? [wordsA, wordsB] : [wordsB, wordsA];
+  return short.length >= 2 && short.every((word) => long.includes(word));
 }
 
-export interface PaymentStaj extends StajPeriod {
-  id: string
-  companyId: string
-  company: { name: string }
-  educationYear: { year: string }
+const COMPANY_NOISE = new Set([
+  "ltd", "sti", "limited", "sirketi", "sirket", "anonim", "as", "a", "s", "san",
+  "sanayi", "sanayii", "tic", "ticaret", "ve", "ins", "insaat", "pazarlama", "paz",
+  "hizmetleri", "hizm", "hiz", "ith", "ihr", "ithalat", "ihracat", "sahis", "subesi",
+]);
+
+function companyWords(name: string): string[] {
+  const words = normalizeText(name).split(" ").filter(Boolean);
+  const meaningful = words.filter((word) => !COMPANY_NOISE.has(word));
+  return meaningful.length > 0 ? meaningful : words;
 }
+
+/** Şirket türü ekleri (Ltd. Şti. vb.) dışında ad aynıysa ya da biri diğerini içeriyorsa true. */
+export function companyNamesMatch(
+  a: string | null | undefined,
+  b: string | null | undefined
+): boolean {
+  const wordsA = companyWords(a ?? "");
+  const wordsB = companyWords(b ?? "");
+  if (wordsA.length === 0 || wordsB.length === 0) return false;
+  if (wordsA.join("") === wordsB.join("")) return true;
+
+  const [short, long] =
+    wordsA.length <= wordsB.length ? [wordsA, wordsB] : [wordsB, wordsA];
+  return short.join("").length >= 4 && short.every((w) => long.includes(w));
+}
+
+export interface PaymentRow {
+  studentName: string;
+  studentSurname: string;
+  studentNo?: string;
+  studentTcNo?: string;
+  className?: string;
+  companyName?: string;
+}
+
+export interface StudentCandidate {
+  id: string;
+  name: string;
+  surname: string;
+  tcNo: string | null;
+  number: string | null;
+  className: string;
+}
+
+export type MatchResult<T> =
+  | { match: T; error?: undefined }
+  | { match?: undefined; error: string };
 
 /**
- * Ödemenin ait olduğu staj ve işletmeyi bulur. Önce ödeme ayında süren staja,
- * sonra Excel'deki işletme adına bakar. Emin olunamazsa null döner; rastgele işletme seçilmez.
+ * Sıra: tam TC numarası, okul numarası + ad, ad + soyad.
+ * Okul numarası alanlar arasında tekrar edebildiği için tek başına yeterli sayılmaz.
  */
-export function resolvePaymentTarget<S extends PaymentStaj>(input: {
-  stajlar: S[]
-  companies: { id: string; name: string }[]
-  companyName?: string | null
-  month: number
-  year: number
-}): { companyId: string; staj: S | null } | null {
-  const { stajlar, companies, companyName, month, year } = input
+export function matchStudent<T extends StudentCandidate>(
+  row: PaymentRow,
+  students: T[]
+): MatchResult<T> {
+  const rowName = `${row.studentName} ${row.studentSurname}`.trim();
+  const fullName = (s: T) => `${s.name} ${s.surname}`;
+  const rowTc = fullTcNo(row.studentTcNo);
 
-  const covering = stajlar.filter((s) => stajCoversPeriod(s, month, year))
-  const sameName = covering.filter((s) => companyNamesMatch(s.company.name, companyName))
-  const staj = pickStajForPeriod(sameName.length > 0 ? sameName : covering, month, year)
-  if (staj) return { companyId: staj.companyId, staj }
-
-  // Staj tarihleri eksik/hatalı girilmiş olabilir: aynı eğitim yılındaki stajlara bak
-  const sameYear = stajlar.filter((s) => educationYearCoversPeriod(s.educationYear.year, month, year))
-  const company = findCompanyByName(companies, companyName)
-  if (company) {
-    return { companyId: company.id, staj: sameYear.find((s) => s.companyId === company.id) ?? null }
+  if (rowTc) {
+    const byTc = students.filter((s) => fullTcNo(s.tcNo) === rowTc);
+    if (byTc.length === 1) return { match: byTc[0] };
+    if (byTc.length > 1) {
+      return { error: `Aynı TC numarası birden fazla öğrencide kayıtlı (${rowName})` };
+    }
   }
-  return sameYear.length === 1 ? { companyId: sameYear[0].companyId, staj: sameYear[0] } : null
+
+  // TC'si listedekinden farklı olan öğrenci, adı aynı olsa da başka biridir
+  const possible = rowTc
+    ? students.filter((s) => !fullTcNo(s.tcNo))
+    : students;
+
+  const sameName = possible.filter((s) => personNamesMatch(rowName, fullName(s)));
+  const rowNo = row.studentNo?.trim();
+  if (rowNo) {
+    const byNumber = sameName.filter((s) => s.number?.trim() === rowNo);
+    if (byNumber.length === 1) return { match: byNumber[0] };
+  }
+
+  const exact = sameName.filter(
+    (s) => compact(normalizeText(rowName)) === compact(normalizeText(fullName(s)))
+  );
+  let candidates = exact.length > 0 ? exact : sameName;
+  if (candidates.length > 1 && row.className) {
+    const sameClass = candidates.filter(
+      (s) => classKey(s.className) === classKey(row.className!)
+    );
+    if (sameClass.length > 0) candidates = sameClass;
+  }
+
+  if (candidates.length === 1) return { match: candidates[0] };
+  if (candidates.length > 1) {
+    return {
+      error: `Bu ada uyan ${candidates.length} öğrenci var, hangisi olduğu belirlenemedi (${rowName})`,
+    };
+  }
+  return { error: `Öğrenci bulunamadı (${rowName})` };
 }
 
-export interface MatchableStudent {
-  id: string
-  name: string
-  surname: string
-  number: string | null
-  tcNo: string | null
+export interface StajCandidate extends StajPeriod {
+  companyId: string;
+  company: { name: string };
 }
 
-/** Öğrenciyi numara, ad ve TC ile bulur. Birden çok aday kalırsa null döner. */
-export function createStudentMatcher<T extends MatchableStudent>(students: T[]) {
-  const entries = students.map((student) => ({
-    student,
-    name: normalizeTurkishText(`${student.name} ${student.surname}`),
-  }))
-  const only = (list: typeof entries) => (list.length === 1 ? list[0].student : null)
-  const clean = (v: string | null | undefined) => (v ?? '').replace(/\s+/g, '')
+/** Öğrencinin ödeme ayındaki stajını bulur; ayda birden fazla işletme varsa Excel'deki ada bakar. */
+export function findStajForPayment<T extends StajCandidate>(
+  stajlar: T[],
+  month: number,
+  year: number,
+  excelCompanyName?: string
+): { staj?: T; ambiguous?: boolean } {
+  const covering = stajlar
+    .filter((s) => s.status !== "CANCELLED" && stajCoversMonth(s, month, year))
+    .sort(
+      (a, b) =>
+        Number(b.status === "ACTIVE") - Number(a.status === "ACTIVE") ||
+        new Date(b.startDate).getTime() - new Date(a.startDate).getTime()
+    );
+  if (covering.length === 0) return {};
 
-  return (row: { studentNo?: string; studentName: string; studentSurname: string; studentTcNo?: string }): T | null => {
-    const name = normalizeTurkishText(`${row.studentName} ${row.studentSurname}`)
-    const compact = name.replace(/ /g, '')
-    const number = clean(row.studentNo)
-    const tc = clean(row.studentTcNo)
+  const companies = new Set(covering.map((s) => s.companyId));
+  if (companies.size === 1) return { staj: covering[0] };
 
-    const byNumber = number ? entries.filter((e) => clean(e.student.number) === number) : []
-    if (byNumber.length === 1) return byNumber[0].student
-
-    const byTc = tc ? entries.filter((e) => clean(e.student.tcNo) === tc) : []
-    if (byTc.length === 1) return byTc[0].student
-
-    // Aynı numara birden çok öğrencideyse ad yalnızca onların arasında aranır
-    const pool = byNumber.length > 1 ? byNumber : entries
-    const exact = compact ? pool.filter((e) => e.name.replace(/ /g, '') === compact) : []
-    if (exact.length > 0) return only(exact)
-
-    const words = name.split(' ').filter(Boolean)
-    if (words.length < 2) return null
-    return only(
-      pool.filter((e) => {
-        const dbWords = e.name.split(' ')
-        return words.every((w) => dbWords.some((d) => d.startsWith(w)))
-      })
-    )
+  const named = covering.filter((s) =>
+    companyNamesMatch(excelCompanyName, s.company.name)
+  );
+  if (new Set(named.map((s) => s.companyId)).size === 1) {
+    return { staj: named[0] };
   }
+  return { ambiguous: true };
+}
+
+/** Ada göre işletme: önce birebir, sonra benzer ad. Birden fazla aday varsa eşleşme yok. */
+export function findCompanyByName<T extends { name: string }>(
+  companies: T[],
+  name?: string
+): T | undefined {
+  if (!name) return undefined;
+  const key = companyWords(name).join("");
+  const exact = companies.filter((c) => companyWords(c.name).join("") === key);
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) return undefined;
+  const similar = companies.filter((c) => companyNamesMatch(c.name, name));
+  return similar.length === 1 ? similar[0] : undefined;
 }

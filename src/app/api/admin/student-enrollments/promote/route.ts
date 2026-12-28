@@ -1,172 +1,242 @@
-import { NextRequest, NextResponse } from 'next/server'
-import { prisma } from '@/lib/prisma'
-import { validateAuthAndRole } from '@/middleware/auth'
-import { nextEducationYearName, promotedClass } from '@/lib/class-grade'
+import { NextRequest, NextResponse } from 'next/server';
+import type { EgitimYili } from '@prisma/client';
+import { prisma } from '@/lib/prisma';
+import {
+  classKey,
+  nextClassName,
+  nextEducationYear
+} from '@/lib/class-name';
 
-const plusOneYear = (date: Date | null) => {
-  if (!date) return null
-  const next = new Date(date)
-  next.setUTCFullYear(next.getUTCFullYear() + 1)
-  return next
-}
+const LAST_GRADE = 12;
 
-// POST - Sınıf yükseltme. preview: true ise yalnızca önizleme döner, kayıt değiştirmez.
-export async function POST(request: NextRequest) {
-  const auth = await validateAuthAndRole(request, ['ADMIN'])
-  if (!auth.success) {
-    return NextResponse.json({ error: auth.error }, { status: auth.status })
+class PromotionError extends Error {}
+
+/** Hedef yılı bulur; seçilmediyse kaynak yıldan sonraki yılı kullanır (yoksa null döner). */
+async function findTargetYear(source: EgitimYili, targetId?: string) {
+  if (targetId) {
+    const target = await prisma.egitimYili.findUnique({ where: { id: targetId } });
+    if (!target) throw new PromotionError('Hedef eğitim yılı bulunamadı');
+    if (target.year <= source.year) {
+      throw new PromotionError('Hedef eğitim yılı kaynak yıldan sonra olmalıdır');
+    }
+    return { target, targetName: target.year };
   }
 
+  const targetName = nextEducationYear(source.year);
+  if (!targetName) {
+    throw new PromotionError(
+      `"${source.year}" yılından sonraki yıl hesaplanamadı. Hedef yılı listeden seçin.`
+    );
+  }
+  const target = await prisma.egitimYili.findUnique({ where: { year: targetName } });
+  return { target, targetName };
+}
+
+const plusOneYear = (date: Date | null) => {
+  if (!date) return null;
+  const next = new Date(date);
+  next.setFullYear(next.getFullYear() + 1);
+  return next;
+};
+
+function getActiveEnrollments(educationYearId: string) {
+  return prisma.studentEnrollment.findMany({
+    where: { educationYearId, status: 'ACTIVE', archived: false },
+    include: {
+      student: { select: { id: true, name: true, surname: true, alanId: true } }
+    },
+    orderBy: [{ grade: 'asc' }, { className: 'asc' }, { student: { name: 'asc' } }]
+  });
+}
+
+type Enrollment = Awaited<ReturnType<typeof getActiveEnrollments>>[number];
+
+function buildPreview(enrollments: Enrollment[], sourceYear: string) {
+  const groups = new Map<string, any>();
+  for (const enrollment of enrollments) {
+    const graduates = enrollment.grade >= LAST_GRADE;
+    const key = `${enrollment.className}|${enrollment.gradeType}|${enrollment.grade}`;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        current_grade: enrollment.className,
+        current_grade_type: enrollment.gradeType,
+        new_grade: graduates
+          ? 'Mezun'
+          : nextClassName(enrollment.className, enrollment.grade + 1),
+        new_grade_type: enrollment.gradeType,
+        student_count: 0,
+        students: []
+      });
+    }
+    const group = groups.get(key);
+    group.student_count++;
+    group.students.push({
+      id: enrollment.student.id,
+      name: `${enrollment.student.name} ${enrollment.student.surname}`,
+      current_enrollment: {
+        grade: String(enrollment.grade),
+        grade_type: enrollment.gradeType,
+        education_year: sourceYear
+      }
+    });
+  }
+  return Array.from(groups.values());
+}
+
+// POST - Sınıf yükseltme önizlemesi (preview: true) veya uygulaması
+export async function POST(request: NextRequest) {
   try {
-    const { education_year_id, target_year_id, preview } = await request.json()
+    const { education_year_id, target_year_id, preview } = await request.json();
 
-    const source = education_year_id
-      ? await prisma.egitimYili.findUnique({ where: { id: education_year_id } })
-      : null
-    if (!source) {
-      return NextResponse.json({ error: 'Kaynak eğitim yılı bulunamadı' }, { status: 400 })
-    }
-
-    const targetName = nextEducationYearName(source.year)
-    let target = target_year_id
-      ? await prisma.egitimYili.findUnique({ where: { id: target_year_id } })
-      : targetName
-      ? await prisma.egitimYili.findUnique({ where: { year: targetName } })
-      : null
-
-    if (!target && (target_year_id || !targetName)) {
-      return NextResponse.json({ error: 'Hedef eğitim yılı bulunamadı, listeden seçin' }, { status: 400 })
-    }
-    if (target && (target.year <= source.year || target.archived)) {
+    if (!education_year_id) {
       return NextResponse.json(
-        { error: 'Hedef eğitim yılı kaynak yıldan sonra olmalı ve arşivlenmemiş olmalıdır' },
+        { success: false, error: 'Kaynak eğitim yılı gerekli' },
         { status: 400 }
-      )
+      );
     }
 
-    const enrollments = await prisma.studentEnrollment.findMany({
-      where: { educationYearId: source.id, status: 'ACTIVE' },
-      include: { student: { select: { id: true, name: true, surname: true, className: true, alanId: true } } },
-      orderBy: [{ grade: 'asc' }, { className: 'asc' }, { student: { name: 'asc' } }],
-    })
-    const withoutEnrollment = await prisma.student.count({ where: { enrollments: { none: {} } } })
+    const source = await prisma.egitimYili.findUnique({
+      where: { id: education_year_id }
+    });
+    if (!source) {
+      return NextResponse.json(
+        { success: false, error: 'Kaynak eğitim yılı bulunamadı' },
+        { status: 404 }
+      );
+    }
+
+    const { target: existingTarget, targetName } = await findTargetYear(source, target_year_id);
+    const enrollments = await getActiveEnrollments(source.id);
+
+    // Hiçbir yılda sınıf kaydı olmayan öğrenciler yükseltmeye giremez: ekranda uyarı gösterilir
+    const missing = await prisma.student.findMany({
+      where: { enrollments: { none: {} } },
+      select: { name: true, surname: true, className: true },
+      orderBy: [{ className: 'asc' }, { name: 'asc' }]
+    });
+    const not_enrolled = missing.map((s) => `${s.name} ${s.surname} (${s.className})`);
 
     if (preview) {
-      const groups = new Map<string, any>()
-      for (const e of enrollments) {
-        const next = promotedClass(e, e.student.className)
-        const newGrade = next ? next.className : 'Mezun'
-        const key = `${e.className}|${e.gradeType}|${newGrade}`
-        const group = groups.get(key) ?? {
-          current_grade: e.className,
-          current_grade_type: e.gradeType,
-          new_grade: newGrade,
-          new_grade_type: e.gradeType,
-          student_count: 0,
-          students: [],
-        }
-        group.student_count++
-        group.students.push({
-          id: e.student.id,
-          name: `${e.student.name} ${e.student.surname}`,
-          current_enrollment: { grade: String(e.grade), grade_type: e.gradeType, education_year: source.year },
-        })
-        groups.set(key, group)
-      }
       return NextResponse.json({
         success: true,
-        preview: Array.from(groups.values()),
-        target_year: { year: target?.year ?? targetName },
-        without_enrollment_count: withoutEnrollment,
-      })
+        preview: buildPreview(enrollments, source.year),
+        target_year: { year: targetName, exists: Boolean(existingTarget) },
+        not_enrolled
+      });
     }
 
-    let newYearCreated = false
-    if (!target) {
-      target = await prisma.egitimYili.create({
+    if (enrollments.length === 0) {
+      return NextResponse.json(
+        { success: false, error: 'Yükseltilecek aktif sınıf kaydı yok' },
+        { status: 400 }
+      );
+    }
+
+    // Yeni yıl pasif açılır; aktif yılı değiştirmek ayrı bir karardır
+    const target =
+      existingTarget ??
+      (await prisma.egitimYili.create({
         data: {
-          year: targetName!,
+          year: targetName,
           startDate: plusOneYear(source.startDate),
           endDate: plusOneYear(source.endDate),
-          active: false,
-        },
-      })
-      newYearCreated = true
-    }
-    const targetYear = target
+          active: false
+        }
+      }));
 
-    let promoted = 0
-    let graduated = 0
-    const errors: { studentName: string; error: string }[] = []
-    const now = new Date()
+    const classes = await prisma.class.findMany({
+      select: { id: true, name: true, alanId: true }
+    });
+    const classIds = new Map(classes.map((c) => [`${c.alanId}|${classKey(c.name)}`, c.id]));
 
-    for (const e of enrollments) {
+    const result = {
+      promoted_count: 0,
+      graduated_count: 0,
+      already_enrolled_count: 0,
+      errors: [] as Array<{ studentId: string; studentName: string; error: string }>
+    };
+
+    for (const enrollment of enrollments) {
+      const now = new Date();
       try {
-        const next = promotedClass(e, e.student.className)
-        if (!next) {
+        if (enrollment.grade >= LAST_GRADE) {
           await prisma.studentEnrollment.update({
-            where: { id: e.id },
-            data: { status: 'GRADUATED', graduationDate: now },
-          })
-          graduated++
-          continue
+            where: { id: enrollment.id },
+            data: { status: 'GRADUATED', graduationDate: now }
+          });
+          result.graduated_count++;
+          continue;
         }
 
-        await prisma.$transaction(async (tx) => {
-          const classId =
-            (await tx.class.findFirst({
-              where: { name: next.className, alanId: e.student.alanId },
-              select: { id: true },
-            }))?.id ?? null
+        const grade = enrollment.grade + 1;
+        const className = nextClassName(enrollment.className, grade);
+        const classId =
+          classIds.get(`${enrollment.student.alanId}|${classKey(className)}`) ?? null;
 
+        const outcome = await prisma.$transaction(async (tx) => {
           await tx.studentEnrollment.update({
-            where: { id: e.id },
-            data: { status: 'PROMOTED', promotionDate: now },
-          })
+            where: { id: enrollment.id },
+            data: { status: 'PROMOTED', promotionDate: now }
+          });
 
-          // Hedef yılda kaydı zaten açılmışsa (ör. Excel ile) ona dokunma
+          // Öğrenci hedef yıla daha önce (ör. liste aktarımıyla) kaydedildiyse o kayıt korunur
           const existing = await tx.studentEnrollment.findUnique({
-            where: { studentId_educationYearId: { studentId: e.studentId, educationYearId: targetYear.id } },
-          })
-          if (existing) return
+            where: {
+              studentId_educationYearId: {
+                studentId: enrollment.studentId,
+                educationYearId: target.id
+              }
+            },
+            select: { id: true }
+          });
+          if (existing) return 'existing' as const;
 
           await tx.studentEnrollment.create({
             data: {
-              studentId: e.studentId,
-              educationYearId: targetYear.id,
+              studentId: enrollment.studentId,
+              educationYearId: target.id,
               classId,
-              className: next.className,
-              grade: next.grade,
-              gradeType: e.gradeType,
-              notes: `${e.className} sınıfından yükseltildi`,
-            },
-          })
+              className,
+              grade,
+              gradeType: enrollment.gradeType,
+              status: 'ACTIVE',
+              notes: `${enrollment.className} sınıfından yükseltildi`
+            }
+          });
           await tx.student.update({
-            where: { id: e.studentId },
-            data: { className: next.className, classId },
-          })
-        })
-        promoted++
+            where: { id: enrollment.studentId },
+            data: { className, classId }
+          });
+          return 'promoted' as const;
+        });
+
+        if (outcome === 'promoted') result.promoted_count++;
+        else result.already_enrolled_count++;
       } catch (error) {
-        console.error('Sınıf yükseltme hatası:', e.studentId, error)
-        errors.push({
-          studentName: `${e.student.name} ${e.student.surname}`,
-          error: 'Kayıt güncellenemedi',
-        })
+        console.error('Sınıf yükseltme hatası:', enrollment.studentId, error);
+        result.errors.push({
+          studentId: enrollment.studentId,
+          studentName: `${enrollment.student.name} ${enrollment.student.surname}`,
+          error: 'Sınıf kaydı yükseltilemedi'
+        });
       }
     }
 
     return NextResponse.json({
       success: true,
-      promoted_count: promoted,
-      graduated_count: graduated,
-      new_year_created: newYearCreated,
-      target_year: { id: targetYear.id, year: targetYear.year },
-      without_enrollment_count: withoutEnrollment,
-      errors,
-    })
+      ...result,
+      new_year_created: !existingTarget,
+      target_year: { id: target.id, year: target.year },
+      not_enrolled
+    });
   } catch (error) {
-    console.error('Sınıf yükseltme hatası:', error)
-    return NextResponse.json({ error: 'Sınıf yükseltme sırasında hata oluştu' }, { status: 500 })
+    if (error instanceof PromotionError) {
+      return NextResponse.json({ success: false, error: error.message }, { status: 400 });
+    }
+    console.error('Bulk promotion error:', error);
+    return NextResponse.json(
+      { success: false, error: 'Sınıf yükseltme sırasında hata oluştu' },
+      { status: 500 }
+    );
   }
 }

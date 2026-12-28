@@ -15,6 +15,12 @@ import {
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 
+interface ImportRowMessage {
+  row: number | null;
+  field: string;
+  message: string;
+}
+
 interface ImportResult {
   success: boolean;
   message: string;
@@ -25,11 +31,8 @@ interface ImportResult {
     totalRecords: number;
     successCount: number;
     errorCount: number;
-    errors: Array<{
-      row: number;
-      field: string;
-      message: string;
-    }>;
+    errors: ImportRowMessage[];
+    warnings?: ImportRowMessage[];
   };
 }
 
@@ -207,7 +210,8 @@ export default function ExcelImportModal({
         body: formData,
       });
 
-      const result: ImportResult = await response.json();
+      const result: ImportResult & { error?: string } = await response.json();
+      if (!result.message && result.error) result.message = result.error;
 
       if (response.ok && result.success) {
         setImportResult(result);
@@ -569,16 +573,47 @@ export default function ExcelImportModal({
                           importResult.details.errors.length > 0 && (
                             <div className="mt-4">
                               <h4 className="font-medium text-red-900 mb-2">
-                                Hatalar:
+                                Kaydedilmeyen satırlar:
                               </h4>
-                              <div className="max-h-32 overflow-y-auto space-y-1">
+                              <div className="max-h-48 overflow-y-auto space-y-1">
                                 {importResult.details.errors.map(
                                   (error, index) => (
                                     <div
                                       key={index}
                                       className="text-sm text-red-800 bg-red-100 p-2 rounded"
                                     >
+                                      {error.row && (
+                                        <span className="font-medium">
+                                          Satır {error.row}:{" "}
+                                        </span>
+                                      )}
                                       {error.message}
+                                    </div>
+                                  )
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                        {importResult.details.warnings &&
+                          importResult.details.warnings.length > 0 && (
+                            <div className="mt-4">
+                              <h4 className="font-medium text-amber-900 mb-2">
+                                Kaydedildi, kontrol edin:
+                              </h4>
+                              <div className="max-h-48 overflow-y-auto space-y-1">
+                                {importResult.details.warnings.map(
+                                  (warning, index) => (
+                                    <div
+                                      key={index}
+                                      className="text-sm text-amber-800 bg-amber-100 p-2 rounded"
+                                    >
+                                      {warning.row && (
+                                        <span className="font-medium">
+                                          Satır {warning.row}:{" "}
+                                        </span>
+                                      )}
+                                      {warning.message}
                                     </div>
                                   )
                                 )}

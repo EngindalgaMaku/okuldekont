@@ -143,6 +143,8 @@ export async function POST(
           rejectReason: decision === "REJECTED" ? rejectReason : null,
           approvedAt: decision === "APPROVED" ? new Date() : null,
           approvedBy: decision === "APPROVED" ? authResult.user?.id : null,
+          rejectedAt: decision === "REJECTED" ? new Date() : null,
+          rejectedBy: decision === "REJECTED" ? authResult.user?.id : null,
         },
         include: {
           staj: {

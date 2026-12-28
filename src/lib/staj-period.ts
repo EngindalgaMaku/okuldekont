@@ -1,35 +1,51 @@
+/** Bir dekont ya da ödeme ayının hangi staja ait olduğunu belirleyen saf fonksiyonlar. */
+
 export interface StajPeriod {
-  startDate: Date
-  endDate: Date
-  status: string
-  terminationDate?: Date | null
+  id: string;
+  startDate: Date | string;
+  endDate: Date | string;
+  terminationDate?: Date | string | null;
+  status?: string;
 }
 
-const monthIndex = (year: number, month: number) => year * 12 + (month - 1)
-const dateIndex = (date: Date) => date.getUTCFullYear() * 12 + date.getUTCMonth()
+const monthIndex = (month: number, year: number) => year * 12 + (month - 1);
 
-/** Staj verilen ayda sürüyor muydu? Fesihli stajlarda fesih ayı son aydır. */
-export function stajCoversPeriod(staj: StajPeriod, month: number, year: number): boolean {
-  const end = staj.status === 'TERMINATED' && staj.terminationDate ? staj.terminationDate : staj.endDate
-  const target = monthIndex(year, month)
-  return dateIndex(staj.startDate) <= target && target <= dateIndex(end)
+function dateMonthIndex(value: Date | string): number {
+  const date = new Date(value);
+  return monthIndex(date.getMonth() + 1, date.getFullYear());
 }
 
-/** Verilen ayı kapsayan stajlardan aktif olanı, yoksa en yeni başlayanı seçer. */
-export function pickStajForPeriod<T extends StajPeriod>(stajlar: T[], month: number, year: number): T | null {
-  const covering = stajlar.filter((s) => stajCoversPeriod(s, month, year))
-  covering.sort(
-    (a, b) =>
-      Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') ||
-      b.startDate.getTime() - a.startDate.getTime()
-  )
-  return covering[0] ?? null
+/** Staj, verilen ayın en az bir gününü kapsıyor mu? (gün ayrıntısı önemsenmez) */
+export function stajCoversMonth(
+  staj: StajPeriod,
+  month: number,
+  year: number
+): boolean {
+  const target = monthIndex(month, year);
+  const end =
+    staj.status === "TERMINATED" && staj.terminationDate
+      ? staj.terminationDate
+      : staj.endDate;
+  return (
+    target >= dateMonthIndex(staj.startDate) && target <= dateMonthIndex(end)
+  );
 }
 
-/** "2025-2026" dönemi Eylül 2025 - Ağustos 2026 aylarını kapsar. Ad çözülemezse null döner. */
-export function educationYearCoversPeriod(yearName: string, month: number, year: number): boolean | null {
-  const match = /(\d{4})\D+(\d{4})/.exec(yearName)
-  if (!match) return null
-  const target = monthIndex(year, month)
-  return monthIndex(Number(match[1]), 9) <= target && target <= monthIndex(Number(match[2]), 8)
+/** Ayın ait olduğu eğitim yılı: Eylül-Ağustos arası, "2025-2026" biçiminde. */
+export function educationYearOfMonth(month: number, year: number): string {
+  return month >= 9 ? `${year}-${year + 1}` : `${year - 1}-${year}`;
+}
+
+/**
+ * Seçilen staj ayı kapsıyorsa onu, kapsamıyorsa ayı kapsayan başka bir stajı döndürür.
+ * Hiçbiri kapsamıyorsa seçilen staj değişmez; tarih kuralları onu zaten reddeder.
+ */
+export function pickStajForMonth<T extends StajPeriod>(
+  selected: T,
+  others: T[],
+  month: number,
+  year: number
+): T {
+  if (stajCoversMonth(selected, month, year)) return selected;
+  return others.find((s) => stajCoversMonth(s, month, year)) ?? selected;
 }

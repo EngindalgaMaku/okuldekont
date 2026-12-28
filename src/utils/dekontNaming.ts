@@ -53,6 +53,13 @@ export function cleanFileName(text: string | undefined | null): string {
 }
 
 /**
+ * Aynı bilgilerle yüklenen iki dosyanın birbirinin üzerine yazılmasını önleyen kısa ek
+ */
+export function uniqueFileSuffix(): string {
+  return globalThis.crypto.randomUUID().slice(0, 8)
+}
+
+/**
  * Ay numarasını Türkçe ay ismine çevirir
  */
 export function getMonthName(month: number): string {
@@ -64,15 +71,8 @@ export function getMonthName(month: number): string {
 }
 
 /**
- * Aynı bilgilerle yüklenen dosyaların birbirinin üzerine yazılmasını önleyen kısa ek
- */
-export function uniqueFileSuffix(): string {
-  return globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 12)
-}
-
-/**
  * Anlamlı dekont dosya ismi oluşturur
- * Format: ad_soyad_sinif_no_alan_isletme_ay_yil[_ek_sayı]_benzersiz.uzantı
+ * Format: ad_soyad_sinif_no_alan_isletme_ay_yil[_ek_sayı]_benzersizek.uzantı
  */
 export function generateDekontFileName(data: DekontNamingData): string {
   const {
@@ -121,10 +121,9 @@ export function generateDekontFileName(data: DekontNamingData): string {
     parts.push(`ek${additionalIndex}`)
   }
   
-  parts.push(uniqueFileSuffix())
-
   // Dosya ismini oluştur
-  const fileName = parts.join('_') + '.' + fileExtension
+  // Uzun işletme adları dosya sisteminin 255 karakter sınırını aşmasın
+  const fileName = `${parts.join('_').slice(0, 200)}_${uniqueFileSuffix()}.${fileExtension}`
   
   return fileName
 }
@@ -151,8 +150,7 @@ export function parseDekontFileName(fileName: string): Partial<DekontNamingData>
       fieldName,
       companyName,
       monthName,
-      year,
-      ...rest
+      year
     ] = nameParts
     
     // Ay ismini numaraya çevir
@@ -162,9 +160,9 @@ export function parseDekontFileName(fileName: string): Partial<DekontNamingData>
     ]
     const month = months.indexOf(monthName) + 1
     
-    const isAdditional = rest.some(part => part.startsWith('ek'))
-    const additionalIndex = isAdditional ? 
-      parseInt(rest.find(part => part.startsWith('ek'))?.replace('ek', '') || '0') : 0
+    const additionalPart = nameParts.find(part => /^ek\d+$/.test(part))
+    const isAdditional = Boolean(additionalPart)
+    const additionalIndex = additionalPart ? parseInt(additionalPart.slice(2)) : 0
     
     return {
       studentName,

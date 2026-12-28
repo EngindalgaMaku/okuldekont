@@ -26,7 +26,7 @@ import {
 } from "@/lib/file-security";
 import { generateDekontFileName, DekontNamingData } from "@/utils/dekontNaming";
 import { getActiveEducationYearId } from "@/lib/education-year";
-import { pickStajForPeriod, stajCoversPeriod } from "@/lib/staj-period";
+import { pickStajForMonth } from "@/lib/staj-period";
 
 // Dekontları listele - SADECE ADMIN
 export async function GET(request: Request) {
@@ -365,13 +365,11 @@ export async function POST(request: Request) {
 
     let finalTeacherId = ogretmenId;
 
-    // For TEACHER role users, find the correct TeacherProfile ID via User -> TeacherProfile mapping
     if (authResult.user?.role === "TEACHER") {
       if (!ogretmenId) {
-        // Find TeacherProfile by User ID (this handles the User -> TeacherProfile mapping)
-
+        // Öğretmen oturumundaki kimlik doğrudan TeacherProfile.id değeridir
         const teacherProfile = await prisma.teacherProfile.findUnique({
-          where: { userId: authResult.user?.id },
+          where: { id: authResult.user?.id },
           select: { id: true, name: true, surname: true },
         });
 
@@ -379,7 +377,7 @@ export async function POST(request: Request) {
           finalTeacherId = teacherProfile.id;
         } else {
           console.error(
-            "❌ TEACHER PROFILE NOT FOUND for User ID:",
+            "❌ TEACHER PROFILE NOT FOUND:",
             authResult.user?.id
           );
           return NextResponse.json(
@@ -481,31 +479,30 @@ export async function POST(request: Request) {
       }
     }
 
-    // Dekont yükleme kuralları kontrolü
     const ayNum = ay ? ay : new Date().getMonth() + 1;
     const yilNum = yil ? yil : new Date().getFullYear();
 
-    // Seçilen staj dekontun ayını kapsamıyorsa, aynı işletmede o ayı kapsayan staja bağla
-    if (!stajCoversPeriod(uploadStaj, ayNum, yilNum)) {
-      const sameCompany = await prisma.staj.findMany({
-        where: {
-          studentId: uploadStaj.studentId,
-          companyId: uploadStaj.companyId,
-          ...(authResult.user?.role === "TEACHER"
-            ? { teacherId: authResult.user.id }
-            : {}),
-        },
-        include: {
-          student: { include: { alan: { select: { name: true } } } },
-          company: { select: { name: true, contact: true } },
-          teacher: { select: { name: true, surname: true } },
-        },
-      });
-      const periodStaj = pickStajForPeriod(sameCompany, ayNum, yilNum);
-      if (periodStaj) {
-        uploadStaj = periodStaj as typeof uploadStaj;
-      }
-    }
+    // Dekont, ait olduğu ayı kapsayan staja bağlanır. Seçilen staj o ayı kapsamıyorsa
+    // aynı işletmedeki diğer stajlara bakılır; dekont asla yalnızca aktif yıl diye taşınmaz.
+    const sameCompanyStajlar = await prisma.staj.findMany({
+      where: {
+        studentId: uploadStaj.studentId,
+        companyId: uploadStaj.companyId,
+        id: { not: uploadStaj.id },
+      },
+      orderBy: { startDate: "desc" },
+      include: {
+        student: { include: { alan: { select: { name: true } } } },
+        company: { select: { name: true, contact: true } },
+        teacher: { select: { name: true, surname: true } },
+      },
+    });
+    uploadStaj = pickStajForMonth(
+      uploadStaj,
+      sameCompanyStajlar as (typeof uploadStaj)[],
+      ayNum,
+      yilNum
+    );
 
     // Tarih validasyonu 1: Ayın son günü veya sonrasında o ayın dekontunu yükleyebilir
     const postCurrentDate = new Date();
@@ -907,8 +904,8 @@ export async function POST(request: Request) {
         where: {
           studentId: uploadStaj.studentId,
           companyId: uploadStaj.companyId,
-          month: ayNum,
-          year: yilNum,
+          month: ay ? ay : new Date().getMonth() + 1,
+          year: yil ? yil : new Date().getFullYear(),
         },
         orderBy: {
           createdAt: "asc",
@@ -950,8 +947,8 @@ export async function POST(request: Request) {
           uploadStaj.student.alan?.name ||
           "Bilinmeyen",
         companyName: uploadStaj.company.name,
-        month: ayNum,
-        year: yilNum,
+        month: ay,
+        year: yil,
         originalFileName: dosya.name, // preserve extension
         isAdditional: existingDekontlar.length > 0,
         additionalIndex: existingDekontlar.length,
@@ -990,8 +987,8 @@ export async function POST(request: Request) {
       studentId: uploadStaj.studentId,
       amount: decimalAmount,
       paymentDate: new Date(),
-      month: ayNum,
-      year: yilNum,
+      month: ay ? ay : new Date().getMonth() + 1,
+      year: yil ? yil : new Date().getFullYear(),
       sequenceNumber: nextSequenceNumber,
       status: "PENDING" as const,
       fileUrl: fileUrl,

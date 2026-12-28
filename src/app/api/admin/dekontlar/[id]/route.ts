@@ -2,8 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { validateAuthAndRole } from "@/middleware/auth";
 import { ValidationFunctions } from "@/lib/validation";
-import { unlink } from "fs/promises";
-import path from "path";
+import { removeUploadedFile } from "@/lib/upload-files";
 
 // Dekont sil - ADMIN VE TEACHER
 export async function DELETE(
@@ -91,23 +90,7 @@ export async function DELETE(
       return existingDekont;
     });
 
-    // Fiziksel dosyayı sil
-    if (result.fileUrl) {
-      try {
-        const filePath = path.join(
-          process.cwd(),
-          result.fileUrl.replace(/^\//, "")
-        );
-        await unlink(filePath);
-      } catch (fileError) {
-        console.error("⚠️ FILE DELETE WARNING: Could not delete file", {
-          filePath: result.fileUrl,
-          error: fileError,
-        });
-        // Dosya silme hatası dekont silme işlemini engellemez
-      }
-    }
-
+    await removeUploadedFile("dekontlar", result.fileUrl);
 
     return NextResponse.json({
       success: true,

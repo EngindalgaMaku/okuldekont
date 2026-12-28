@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { getCurrentUserId } from '@/lib/current-user'
+import { getActingUserId } from '@/lib/acting-user'
 
 export async function POST(
   request: NextRequest,
@@ -14,8 +14,8 @@ export async function POST(
       where: { id },
       data: {
         status: 'APPROVED',
+        onaylayanId: await getActingUserId(request),
         onaylanmaTarihi: new Date(),
-        onaylayanId: await getCurrentUserId(),
         redNedeni: null
       }
     })

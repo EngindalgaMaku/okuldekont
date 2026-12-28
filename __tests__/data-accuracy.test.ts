@@ -1,131 +1,138 @@
-import { educationYearCoversPeriod, pickStajForPeriod, stajCoversPeriod } from '@/lib/staj-period'
-import { companyNamesMatch, createStudentMatcher, findCompanyByName, resolvePaymentTarget } from '@/lib/payment-matching'
-import { checkDekont, checkPayment } from '@/lib/data-accuracy'
-import { nextClassName, nextEducationYearName, promotedClass } from '@/lib/class-grade'
+/**
+ * @jest-environment node
+ */
+import { classKey, nextClassName, nextEducationYear, parseClassName } from '@/lib/class-name'
+import {
+  companyNamesMatch,
+  findCompanyByName,
+  findStajForPayment,
+  matchStudent,
+  personNamesMatch,
+} from '@/lib/payment-matching'
+import { educationYearOfMonth, pickStajForMonth, stajCoversMonth } from '@/lib/staj-period'
 import { generateDekontFileName, parseDekontFileName } from '@/utils/dekontNaming'
 
-const staj = (id: string, companyId: string, start: string, end: string, extra = {}) => ({
-  id,
-  companyId,
-  company: { name: companyId },
-  startDate: new Date(start),
-  endDate: new Date(end),
-  status: 'ACTIVE',
-  terminationDate: null as Date | null,
-  educationYear: { year: '2025-2026' },
-  ...extra,
-})
+const oldStaj = { id: 'old', startDate: '2024-09-09', endDate: '2025-06-20', status: 'COMPLETED' }
+const newStaj = { id: 'new', startDate: '2025-09-08', endDate: '2026-06-19', status: 'ACTIVE' }
 
-describe('staj dönemi', () => {
-  it('başlangıç, bitiş ve fesih ayını dahil eder', () => {
-    const s = staj('1', 'a', '2025-09-15', '2026-06-10')
-    expect(stajCoversPeriod(s, 9, 2025)).toBe(true)
-    expect(stajCoversPeriod(s, 6, 2026)).toBe(true)
-    expect(stajCoversPeriod(s, 7, 2026)).toBe(false)
-    const fesihli = { ...s, status: 'TERMINATED', terminationDate: new Date('2025-12-05') }
-    expect(stajCoversPeriod(fesihli, 12, 2025)).toBe(true)
-    expect(stajCoversPeriod(fesihli, 1, 2026)).toBe(false)
+describe('dekontun ait olduğu staj', () => {
+  it('staj ayı kapsıyorsa seçilen staj değişmez', () => {
+    expect(pickStajForMonth(oldStaj, [newStaj], 3, 2025).id).toBe('old')
   })
-
-  it('eski ayın dekontu için yeni yılın aktif stajını seçmez', () => {
-    const eski = staj('eski', 'a', '2024-09-10', '2025-06-10', { status: 'COMPLETED' })
-    const yeni = staj('yeni', 'a', '2025-09-10', '2026-06-10')
-    expect(pickStajForPeriod([yeni, eski], 5, 2025)?.id).toBe('eski')
-    expect(pickStajForPeriod([yeni, eski], 10, 2025)?.id).toBe('yeni')
-    expect(pickStajForPeriod([yeni, eski], 8, 2025)).toBeNull()
+  it('seçilen staj ayı kapsamıyorsa kapsayan staj seçilir', () => {
+    expect(pickStajForMonth(oldStaj, [newStaj], 10, 2025).id).toBe('new')
   })
-
-  it('eğitim yılını Eylül-Ağustos sayar', () => {
-    expect(educationYearCoversPeriod('2025-2026', 9, 2025)).toBe(true)
-    expect(educationYearCoversPeriod('2025-2026', 8, 2026)).toBe(true)
-    expect(educationYearCoversPeriod('2025-2026', 8, 2025)).toBe(false)
-    expect(educationYearCoversPeriod('yaz dönemi', 8, 2025)).toBeNull()
+  it('hiçbiri kapsamıyorsa seçilen staj kalır', () => {
+    expect(pickStajForMonth(oldStaj, [newStaj], 8, 2025).id).toBe('old')
+  })
+  it('fesihten sonraki ay kapsam dışıdır', () => {
+    const fesih = { ...newStaj, status: 'TERMINATED', terminationDate: '2025-11-10' }
+    expect(stajCoversMonth(fesih, 11, 2025)).toBe(true)
+    expect(stajCoversMonth(fesih, 12, 2025)).toBe(false)
+  })
+  it('ayın eğitim yılını bulur', () => {
+    expect(educationYearOfMonth(9, 2025)).toBe('2025-2026')
+    expect(educationYearOfMonth(6, 2026)).toBe('2025-2026')
   })
 })
 
-describe('ödeme aktarımı eşleşmesi', () => {
-  const companies = [
-    { id: 'x', name: 'Alfa Otomotiv' },
-    { id: 'y', name: 'Işık Elektrik Ltd. Şti.' },
-    { id: 'z', name: 'Işık Elektronik' },
-  ]
-
-  it('işletme bulunamazsa ilk işletmeye yazmaz', () => {
-    expect(resolvePaymentTarget({ stajlar: [], companies, companyName: 'Bilinmeyen AŞ', month: 10, year: 2025 })).toBeNull()
-    expect(resolvePaymentTarget({ stajlar: [], companies, month: 10, year: 2025 })).toBeNull()
+describe('ödeme satırı eşleştirme', () => {
+  const s = (id: string, name: string, surname: string, extra = {}) => ({
+    id, name, surname, tcNo: null, number: null, className: '12A', ...extra,
+  })
+  const row = (studentName: string, studentSurname: string, extra = {}) => ({
+    studentName, studentSurname, ...extra,
   })
 
-  it('ödeme ayındaki stajı kullanır', () => {
-    const ilk = staj('1', 'x', '2025-09-10', '2026-06-10', { status: 'TERMINATED', terminationDate: new Date('2025-11-20') })
-    const ikinci = staj('2', 'y', '2025-12-01', '2026-06-10')
-    const hedef = (month: number, year: number) => resolvePaymentTarget({ stajlar: [ikinci, ilk], companies, month, year })
-    expect(hedef(10, 2025)?.companyId).toBe('x')
-    expect(hedef(1, 2026)?.companyId).toBe('y')
+  it('TC numarası ad ve numaradan önce gelir', () => {
+    const list = [
+      s('1', 'Ali', 'Kaya', { number: '10', tcNo: '11111111111' }),
+      s('2', 'Ali', 'Kaya', { number: '20', tcNo: '22222222222' }),
+    ]
+    expect(matchStudent(row('ALİ', 'KAYA', { studentNo: '10', studentTcNo: '22222222222' }), list).match?.id).toBe('2')
+  })
+  it('okul numarası tek başına eşleştirmez', () => {
+    const list = [s('1', 'Veli', 'Demir', { number: '10' })]
+    expect(matchStudent(row('Ayşe', 'Çelik', { studentNo: '10' }), list).error).toContain('bulunamadı')
+  })
+  it('aynı numaralı iki öğrenciden adı uyanı seçer', () => {
+    const list = [s('1', 'Veli', 'Demir', { number: '10' }), s('2', 'Ayşe', 'Çelik', { number: '10' })]
+    expect(matchStudent(row('AYŞE', 'ÇELİK', { studentNo: '10' }), list).match?.id).toBe('2')
+  })
+  it('adaş öğrencilerde karar vermez, sınıf ayırt ediyorsa seçer', () => {
+    const list = [s('1', 'Ali', 'Kaya'), s('2', 'Ali', 'Kaya', { className: '11B' })]
+    expect(matchStudent(row('Ali', 'Kaya'), list).error).toContain('2 öğrenci')
+    expect(matchStudent(row('Ali', 'Kaya', { className: '11-B' }), list).match?.id).toBe('2')
+  })
+  it('TC numarası farklı olan adaşı seçmez', () => {
+    const list = [s('1', 'Ali', 'Kaya', { tcNo: '11111111111' })]
+    expect(matchStudent(row('Ali', 'Kaya', { studentTcNo: '33333333333' }), list).error).toBeDefined()
+  })
+  it('ad kısaltması başka öğrenciye bağlanmaz', () => {
+    expect(personNamesMatch('Can Kaya', 'Canan Kaya')).toBe(false)
+    expect(personNamesMatch('Mehmet Kaya', 'Mehmet Ali Kaya')).toBe(true)
   })
 
-  it('kısaltılmış adı eşler, belirsiz adı eşlemez', () => {
-    expect(findCompanyByName(companies, 'IŞIK ELEKTRİK')?.id).toBe('y')
-    expect(findCompanyByName([...companies, { id: 'w', name: 'Işık Elektrik Sanayi' }], 'ışık elektrik')).toBeNull()
-    expect(companyNamesMatch('Oto', 'Oto Yıkama')).toBe(false)
+  const staj = (id: string, companyId: string, name: string, startDate: string, endDate: string, extra = {}) => ({
+    id, companyId, company: { name }, startDate, endDate, status: 'ACTIVE', ...extra,
   })
-
-  it('aynı adlı öğrencilerde tahmin yapmaz', () => {
-    const base = { surname: 'Yılmaz', tcNo: null }
-    const bul = createStudentMatcher([
-      { id: '1', name: 'Ali', number: '10', ...base },
-      { id: '2', name: 'Ali', number: '11', ...base },
-      { id: '3', name: 'Ayşe Nur', number: '12', ...base },
-    ])
-    expect(bul({ studentName: 'ALİ', studentSurname: 'YILMAZ' })).toBeNull()
-    expect(bul({ studentNo: '11', studentName: 'ALİ', studentSurname: 'YILMAZ' })?.id).toBe('2')
-    expect(bul({ studentName: 'AYŞE', studentSurname: 'YILMAZ' })?.id).toBe('3')
+  it('güncel stajı değil ödeme ayındaki stajı bulur', () => {
+    const list = [
+      staj('eski', 'A', 'Yıldız Oto', '2025-09-08', '2026-06-19', { status: 'TERMINATED', terminationDate: '2025-10-15' }),
+      staj('yeni', 'B', 'Demir Metal', '2025-11-03', '2026-06-19'),
+    ]
+    expect(findStajForPayment(list, 9, 2025).staj?.id).toBe('eski')
+    expect(findStajForPayment(list, 12, 2025).staj?.id).toBe('yeni')
+    expect(findStajForPayment(list, 8, 2025)).toEqual({})
+  })
+  it('ay içinde işletme değiştiyse Excel adına bakar', () => {
+    const list = [
+      staj('eski', 'A', 'Yıldız Oto', '2025-09-08', '2026-06-19', { status: 'TERMINATED', terminationDate: '2025-11-05' }),
+      staj('yeni', 'B', 'Demir Metal', '2025-11-10', '2026-06-19'),
+    ]
+    expect(findStajForPayment(list, 11, 2025, 'YILDIZ OTO LTD. ŞTİ.').staj?.id).toBe('eski')
+    expect(findStajForPayment(list, 11, 2025, 'Başka Firma').ambiguous).toBe(true)
+  })
+  it('işletme adı bulunamazsa ilk işletmeye düşmez', () => {
+    const list = [{ id: 'A', name: 'Yıldız Oto' }, { id: 'B', name: 'Demir Metal San. Tic. Ltd. Şti.' }]
+    expect(findCompanyByName(list, 'Bilinmeyen Firma')).toBeUndefined()
+    expect(findCompanyByName(list, '')).toBeUndefined()
+    expect(findCompanyByName(list, 'DEMİR METAL LİMİTED ŞİRKETİ')?.id).toBe('B')
+    expect(companyNamesMatch('Yıldız Oto', 'Yıldız Tekstil')).toBe(false)
   })
 })
 
-describe('sınıf ve yıl geçişi', () => {
+describe('sınıf adı', () => {
+  it('sınıf ve türü okur', () => {
+    expect(parseClassName('MESEM 10A')).toEqual({ grade: 10, gradeType: 'MESEM' })
+    expect(parseClassName('Hazırlık')).toEqual({ grade: null, gradeType: 'NORMAL' })
+  })
   it('şubeyi koruyarak yükseltir', () => {
-    expect(nextClassName('9A')).toBe('10A')
-    expect(nextClassName('MESEM 11B')).toBe('MESEM 12B')
-    expect(nextEducationYearName('2025-2026')).toBe('2026-2027')
-  })
-
-  it('12. sınıfı mezun eder, güncel şubeyi esas alır', () => {
-    expect(promotedClass({ className: '12A', grade: 12 }, '12A')).toBeNull()
-    expect(promotedClass({ className: '11A', grade: 11 }, '11B')).toEqual({ grade: 12, className: '12B' })
-    expect(promotedClass({ className: '11A', grade: 11 }, '12C')).toEqual({ grade: 12, className: '12C' })
+    expect(nextClassName('11-A', 12)).toBe('12-A')
+    expect(nextClassName('MESEM 10A', 11)).toBe('MESEM 11A')
+    expect(nextEducationYear('2025-2026')).toBe('2026-2027')
+    expect(nextEducationYear('Yaz')).toBeNull()
+    expect(classKey('11 - a')).toBe(classKey('11A'))
   })
 })
 
 describe('dekont dosya adı', () => {
   const data = {
-    studentName: 'Ali', studentSurname: 'Can', studentClass: '12A', studentNumber: '5', fieldName: 'Bilişim',
-    companyName: 'Alfa', month: 10, year: 2025, originalFileName: 'x.PDF', isAdditional: true, additionalIndex: 1,
+    studentName: 'Ali', studentSurname: 'Kaya', studentClass: '12A', studentNumber: '10',
+    fieldName: 'Bilişim', companyName: 'Yıldız', month: 3, year: 2025, originalFileName: 'x.PDF',
   }
-  it('aynı bilgilerle bile farklı ad üretir ve ek numarası okunur', () => {
-    const adlar = new Set(Array.from({ length: 50 }, () => generateDekontFileName(data)))
-    expect(adlar.size).toBe(50)
-    const ad = Array.from(adlar)[0]
-    expect(ad).toMatch(/^ali_can_12a_5_bilisim_alfa_ekim_2025_ek1_[0-9a-f]{12}\.pdf$/)
-    expect(parseDekontFileName(ad)).toMatchObject({ isAdditional: true, additionalIndex: 1, year: 2025 })
+  it('aynı bilgilerle iki farklı ad üretir', () => {
+    const a = generateDekontFileName(data)
+    expect(a).toMatch(/^ali_kaya_12a_10_bilisim_yildiz_mart_2025_[0-9a-f]{8}\.pdf$/)
+    expect(generateDekontFileName(data)).not.toBe(a)
   })
-})
-
-describe('eski kayıt raporu', () => {
-  const eski = { ...staj('eski', 'x', '2024-09-10', '2025-06-10', { status: 'COMPLETED', educationYear: { year: '2024-2025' } }), studentId: 's' }
-  const yeni = { ...staj('yeni', 'x', '2025-09-10', '2026-06-10'), studentId: 's' }
-  const dekont = { stajId: 'yeni', studentId: 's', companyId: 'x', month: 5, year: 2025 }
-  const companies = [{ id: 'ilk', name: 'Alfa Otomotiv' }, { id: 'x', name: 'Beta Yazılım' }]
-  const odeme = { studentId: 's', companyId: 'ilk', stajId: null, month: 5, year: 2025, companyName: null }
-
-  it('yeni yıla taşınmış dekontu bulur, doğru olanı listelemez', () => {
-    expect(checkDekont(dekont, [eski, yeni])).toMatchObject({ type: 'tasinmis', expected: { id: 'eski' } })
-    expect(checkDekont(dekont, [yeni])).toMatchObject({ type: 'supheli' })
-    expect(checkDekont({ ...dekont, month: 10 }, [eski, yeni])).toBeNull()
+  it('ek dekont numarası yeni ve eski adlardan okunur', () => {
+    const name = generateDekontFileName({ ...data, isAdditional: true, additionalIndex: 2 })
+    expect(parseDekontFileName(name)?.additionalIndex).toBe(2)
+    expect(parseDekontFileName('ali_kaya_12a_10_bilisim_yildiz_mart_2025_ek1.pdf')?.additionalIndex).toBe(1)
+    expect(parseDekontFileName(generateDekontFileName(data))?.isAdditional).toBe(false)
   })
-
-  it('ilk işletmeye yazılmış ödemeyi bulur', () => {
-    expect(checkPayment(odeme, [eski], companies)).toEqual({ type: 'yanlis', expectedCompanyId: 'x' })
-    expect(checkPayment(odeme, [], companies)).toMatchObject({ type: 'supheli' })
-    expect(checkPayment({ ...odeme, companyId: 'x' }, [eski], companies)).toBeNull()
+  it('uzun işletme adı dosya adı sınırını aşmaz', () => {
+    expect(generateDekontFileName({ ...data, companyName: 'x'.repeat(400) }).length).toBeLessThan(255)
   })
 })

@@ -61,13 +61,13 @@ export async function POST(request: Request) {
       }
 
       return tx.egitimYili.create({
-      data: {
-        year,
-        startDate: startDate ? new Date(startDate) : null,
-        endDate: endDate ? new Date(endDate) : null,
-        active: active || false
-      }
-    })
+        data: {
+          year,
+          startDate: startDate ? new Date(startDate) : null,
+          endDate: endDate ? new Date(endDate) : null,
+          active: active || false
+        }
+      })
     })
 
     return NextResponse.json(educationYear, { status: 201 })
@@ -95,25 +95,25 @@ export async function PUT(request: Request) {
 
     // Güncelleme başarısız olursa sistem aktif yılsız kalmasın diye iki adım birlikte yapılır
     const educationYear = await prisma.$transaction(async (tx) => {
-    if (active) {
-      await tx.egitimYili.updateMany({
-        where: { 
-          active: true,
-          id: { not: id }
-        },
-        data: { active: false }
-      })
-    }
-
-    return tx.egitimYili.update({
-      where: { id },
-      data: {
-        year,
-        startDate: startDate ? new Date(startDate) : null,
-        endDate: endDate ? new Date(endDate) : null,
-        active
+      if (active) {
+        await tx.egitimYili.updateMany({
+          where: {
+            active: true,
+            id: { not: id }
+          },
+          data: { active: false }
+        })
       }
-    })
+
+      return tx.egitimYili.update({
+        where: { id },
+        data: {
+          year,
+          startDate: startDate ? new Date(startDate) : null,
+          endDate: endDate ? new Date(endDate) : null,
+          active
+        }
+      })
     })
 
     return NextResponse.json(educationYear)

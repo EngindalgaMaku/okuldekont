@@ -340,7 +340,7 @@ export async function POST(request: Request) {
           companyId: staj.companyId,
           teacherId: teacherId,
           studentId: staj.studentId,
-          amount: processedAmount ?? null, // Decimal sütun, şifreli metin kabul etmez
+          amount: processedAmount ?? null,
           paymentDate: new Date(),
           month: month,
           year: year,

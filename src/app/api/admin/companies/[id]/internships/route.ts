@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getActiveEducationYearId } from '@/lib/education-year'
-import { getCurrentUserId } from '@/lib/current-user'
+import { getActingUserId } from '@/lib/acting-user'
+import {
+  InternshipRuleError,
+  assertNoActiveInternship,
+  parseDate
+} from '@/lib/internship-rules'
 
 export async function GET(
   request: NextRequest,
@@ -78,32 +83,19 @@ export async function POST(
     }
 
     // Calculate end date (150 days from start date)
-    const startDate = new Date(data.startDate)
-    if (!data.studentId || isNaN(startDate.getTime())) {
-      return NextResponse.json({ error: 'Öğrenci ve geçerli bir başlangıç tarihi gereklidir' }, { status: 400 })
-    }
-
-    const existing = await prisma.staj.findFirst({
-      where: { studentId: data.studentId, educationYearId, archived: false, status: 'ACTIVE' },
-      include: { company: { select: { name: true } } }
-    })
-    if (existing) {
-      return NextResponse.json(
-        { error: `Öğrencinin ${existing.company.name} işletmesinde aktif stajı var. Önce onu fesih edin.` },
-        { status: 409 }
-      )
-    }
-
+    const startDate = parseDate(data.startDate, 'Başlangıç tarihi')
     const endDate = new Date(startDate.getTime() + 150 * 24 * 60 * 60 * 1000)
-    const performedBy = await getCurrentUserId()
+    const performedBy = await getActingUserId(request)
 
     // Use transaction to ensure both internship and history are created
     const result = await prisma.$transaction(async (prisma) => {
+      await assertNoActiveInternship(prisma, data.studentId, educationYearId)
+
       const internship = await prisma.staj.create({
         data: {
           studentId: data.studentId,
           companyId: id,
-          teacherId: company.teacherId, // Koordinatör yoksa null; boş metin yabancı anahtar hatası verir
+          teacherId: company.teacherId,
           educationYearId,
           startDate: startDate,
           endDate: endDate,
@@ -175,6 +167,9 @@ export async function POST(
       }
     })
   } catch (error) {
+    if (error instanceof InternshipRuleError) {
+      return NextResponse.json({ error: error.message }, { status: error.status })
+    }
     console.error('Error creating internship:', error)
     return NextResponse.json({ error: 'Failed to create internship' }, { status: 500 })
   }

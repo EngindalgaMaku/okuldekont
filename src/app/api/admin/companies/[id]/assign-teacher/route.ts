@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { getCurrentUserId } from '@/lib/current-user'
+import { getActingUserId } from '@/lib/acting-user'
+import { clip } from '@/lib/internship-rules'
 import { getActiveEducationYearId } from '@/lib/education-year'
 
 export async function POST(
@@ -11,7 +12,7 @@ export async function POST(
     const { id: companyId } = await params
     const { teacherId, reason, notes } = await request.json()
     
-    const currentUserId = await getCurrentUserId()
+    const currentUserId = await getActingUserId(request)
     
     const result = await prisma.$transaction(async (prisma) => {
       // Get current company with teacher info
@@ -60,21 +61,8 @@ export async function POST(
           archived: false,
           status: 'ACTIVE'
         },
-        data: { teacherId: teacherId || null, lastModifiedBy: currentUserId, lastModifiedAt: new Date() }
+        data: { teacherId: teacherId || null }
       })
-
-      if ((teacherId || null) !== previousTeacherId) {
-        await prisma.teacherAssignmentHistory.create({
-          data: {
-            companyId,
-            teacherId: teacherId || null,
-            previousTeacherId,
-            assignedBy: currentUserId,
-            reason: reason?.trim() || null,
-            notes: notes?.trim() || null
-          }
-        })
-      }
 
       // Get teacher info for detailed history
       const teacherInfo = teacherId ? await prisma.teacherProfile.findUnique({
@@ -119,8 +107,8 @@ export async function POST(
               teacherName: teacherName
             }),
             performedBy: currentUserId,
-            reason: reason?.trim() || actionReason,
-            notes: notes?.trim() || null
+            reason: clip(reason?.trim() || actionReason),
+            notes: notes?.trim() ? clip(notes.trim()) : null
           }
         })
       }

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getCurrentUserId } from '@/lib/current-user';
+import { getActingUserId } from '@/lib/acting-user';
 
 // Temporal enum types (until Prisma client is regenerated)
 type CompanyChangeType = 'MASTER_TEACHER_UPDATE' | 'BANK_ACCOUNT_UPDATE' | 'EMPLOYEE_COUNT_UPDATE' | 'CONTACT_INFO_UPDATE' | 'ADDRESS_UPDATE' | 'ACTIVITY_FIELD_UPDATE' | 'OTHER_UPDATE';
@@ -180,8 +180,7 @@ export async function POST(request: NextRequest) {
       reason,
       notes
     } = body;
-
-    const changedBy = await getCurrentUserId();
+    const changedBy = await getActingUserId(request);
 
     // Aynı alan için önceki kaydın validTo'sunu güncelle
     const previousRecord = await prisma.companyHistory.findFirst({

@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { unlink } from 'fs/promises';
-import path from 'path';
+import { removeUploadedFile } from '@/lib/upload-files';
 import { validateAuthAndRole } from '@/middleware/auth';
 
 export async function DELETE(
@@ -42,21 +41,11 @@ export async function DELETE(
       }, { status: 403 });
     }
 
-    // Dosyayı fiziksel olarak sil (eğer varsa)
-    if (mevcutBelge.dosyaUrl) {
-      try {
-        const fileName = path.basename(mevcutBelge.dosyaUrl);
-        const filePath = path.join(process.cwd(), 'public', 'uploads', 'belgeler', fileName);
-        await unlink(filePath);
-      } catch (fileError) {
-      }
-    }
-
     // Belgeyi veritabanından sil
     await (prisma as any).belge.delete({
       where: { id: id }
     });
-
+    await removeUploadedFile('belgeler', mevcutBelge.dosyaUrl);
 
     return NextResponse.json({ 
       success: true,
