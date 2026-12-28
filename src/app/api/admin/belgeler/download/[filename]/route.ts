@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { join } from "path";
 import { existsSync } from "fs";
 import { readFile } from "fs/promises";
+import { resolveFileInDir } from "@/lib/safe-path";
 
 export async function GET(
   request: NextRequest,
@@ -23,30 +24,28 @@ export async function GET(
 
     const { filename } = await params;
 
-    // Güvenlik kontrolü - sadece uploads/belgeler klasöründeki dosyalar
-    if (
-      !filename ||
-      filename.includes("..") ||
-      filename.includes("/") ||
-      filename.includes("\\")
-    ) {
+    // URL decode filename to handle Turkish characters and special characters
+    let decodedFilename: string;
+    try {
+      decodedFilename = decodeURIComponent(filename);
+    } catch {
       return NextResponse.json(
         { error: "Geçersiz dosya adı" },
         { status: 400 }
       );
     }
 
-    // URL decode filename to handle Turkish characters and special characters
-    const decodedFilename = decodeURIComponent(filename);
-
-    // Dosya yolu
-    const filePath = join(
-      process.cwd(),
-      "public",
-      "uploads",
-      "belgeler",
+    // Güvenlik kontrolü - çözümlenmiş ad, sadece uploads/belgeler klasöründeki dosyalar
+    const filePath = resolveFileInDir(
+      join(process.cwd(), "public", "uploads", "belgeler"),
       decodedFilename
     );
+    if (!filePath) {
+      return NextResponse.json(
+        { error: "Geçersiz dosya adı" },
+        { status: 400 }
+      );
+    }
 
     // Dosya varlığı kontrolü
     if (!existsSync(filePath)) {

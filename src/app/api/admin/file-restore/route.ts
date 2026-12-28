@@ -3,6 +3,7 @@ import { writeFile, mkdir } from "fs/promises";
 import path from "path";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
+import { resolveFileInDir } from "@/lib/safe-path";
 
 export async function POST(request: NextRequest) {
   try {
@@ -62,6 +63,14 @@ export async function POST(request: NextRequest) {
       "dekontlar"
     );
 
+    const filePath = resolveFileInDir(uploadDir, fileName);
+    if (!filePath) {
+      return NextResponse.json(
+        { error: "Geçersiz dosya adı" },
+        { status: 400 }
+      );
+    }
+
     try {
       await mkdir(uploadDir, { recursive: true });
     } catch (error) {
@@ -69,7 +78,6 @@ export async function POST(request: NextRequest) {
     }
 
     // Dosyayı kaydet
-    const filePath = path.join(uploadDir, fileName);
     const bytes = await file.arrayBuffer();
     const buffer = Buffer.from(bytes);
 

@@ -3,6 +3,7 @@ import { join } from "path";
 import { readFileSync, existsSync } from "fs";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { resolveFileInDir } from "@/lib/safe-path";
 
 export async function GET(
   request: NextRequest,
@@ -26,14 +27,17 @@ export async function GET(
       );
     }
 
-    // Dekont dosya yolu
-    const filePath = join(
-      process.cwd(),
-      "public",
-      "uploads",
-      "dekontlar",
+    // Dekont dosya yolu - sadece uploads/dekontlar klasöründeki dosyalar
+    const filePath = resolveFileInDir(
+      join(process.cwd(), "public", "uploads", "dekontlar"),
       filename
     );
+    if (!filePath) {
+      return NextResponse.json(
+        { error: "Geçersiz dosya adı" },
+        { status: 400 }
+      );
+    }
 
     // Dosya var mı kontrol et
     if (!existsSync(filePath)) {

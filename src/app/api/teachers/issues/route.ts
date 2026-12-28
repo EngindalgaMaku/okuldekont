@@ -10,27 +10,23 @@ import { existsSync } from "fs";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+// Öğretmen kimliği yalnızca oturumdan alınır; istekteki teacherId'ye güvenilmez
+function getSessionTeacherId(session: any): string | null {
+  return session?.user?.role === "TEACHER" ? session.user.teacherId || null : null;
+}
+
 export async function POST(request: NextRequest) {
   try {
-    await ensureTeacherIssueReportsTable();
-
-    const session = await getServerSession(authOptions);
-    const formData = await request.formData();
-
-    // Teacher ID resolution
-    let teacherId = (session?.user as any)?.teacherId || (session?.user as any)?.id;
-    const bodyTeacherId = formData.get("teacherId") as string | null;
-
-    if (!teacherId && bodyTeacherId) {
-      teacherId = bodyTeacherId;
-    }
-
+    const teacherId = getSessionTeacherId(await getServerSession(authOptions));
     if (!teacherId) {
       return NextResponse.json(
         { error: "Öğretmen kimliği doğrulanamadı" },
         { status: 401 }
       );
     }
+
+    await ensureTeacherIssueReportsTable();
+    const formData = await request.formData();
 
     // Verify teacher exists
     const teacher = await prisma.teacherProfile.findUnique({
@@ -174,25 +170,17 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function GET(request: NextRequest) {
+export async function GET() {
   try {
-    await ensureTeacherIssueReportsTable();
-
-    const session = await getServerSession(authOptions);
-    const { searchParams } = new URL(request.url);
-
-    let teacherId = (session?.user as any)?.teacherId || (session?.user as any)?.id;
-    const queryTeacherId = searchParams.get("teacherId");
-    if (!teacherId && queryTeacherId) {
-      teacherId = queryTeacherId;
-    }
-
+    const teacherId = getSessionTeacherId(await getServerSession(authOptions));
     if (!teacherId) {
       return NextResponse.json(
         { error: "Öğretmen kimliği doğrulanamadı" },
         { status: 401 }
       );
     }
+
+    await ensureTeacherIssueReportsTable();
 
     const issues = await prisma.teacherIssueReport.findMany({
       where: { teacherId },
@@ -211,20 +199,23 @@ export async function GET(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   try {
+    const session = await getServerSession(authOptions);
+    const isAdmin = session?.user?.role === "ADMIN";
+    const teacherId = getSessionTeacherId(session);
+    if (!isAdmin && !teacherId) {
+      return NextResponse.json(
+        { error: "Oturum doğrulanamadı" },
+        { status: 401 }
+      );
+    }
+
     await ensureTeacherIssueReportsTable();
 
-    const session = await getServerSession(authOptions);
     const { searchParams } = new URL(request.url);
     const id = searchParams.get("id");
 
     if (!id) {
       return NextResponse.json({ error: "Bildirim ID gerekli" }, { status: 400 });
-    }
-
-    let teacherId = (session?.user as any)?.teacherId || (session?.user as any)?.id;
-    const queryTeacherId = searchParams.get("teacherId");
-    if (!teacherId && queryTeacherId) {
-      teacherId = queryTeacherId;
     }
 
     // Verify ownership
@@ -236,7 +227,7 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: "Bildirim bulunamadı" }, { status: 404 });
     }
 
-    if (issue.teacherId !== teacherId && (session?.user as any)?.role !== "ADMIN") {
+    if (!isAdmin && issue.teacherId !== teacherId) {
       return NextResponse.json({ error: "Bu bildirimi silme yetkiniz yok" }, { status: 403 });
     }
 

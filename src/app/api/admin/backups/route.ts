@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
+import { resolveFileInDir } from '@/lib/safe-path';
 
 export async function GET(request: Request): Promise<Response> {
   const { searchParams } = new URL(request.url);
@@ -9,14 +10,17 @@ export async function GET(request: Request): Promise<Response> {
 
   // Handle Download Request
   if (filenameToDownload) {
-    const filePath = path.join(backupDir, filenameToDownload);
+    const filePath = resolveFileInDir(backupDir, filenameToDownload);
+    if (!filePath) {
+      return NextResponse.json({ message: 'Invalid filename' }, { status: 400 });
+    }
     try {
       if (!fs.existsSync(filePath)) {
         return NextResponse.json({ message: 'File not found' }, { status: 404 });
       }
       const fileBuffer = fs.readFileSync(filePath);
       const headers = new Headers();
-      headers.set('Content-Disposition', `attachment; filename="${filenameToDownload}"`);
+      headers.set('Content-Disposition', `attachment; filename="${encodeURIComponent(filenameToDownload)}"`);
       headers.set('Content-Type', 'application/octet-stream');
       headers.set('Content-Length', fileBuffer.length.toString());
       return new NextResponse(fileBuffer, { headers });
@@ -104,6 +108,10 @@ export async function DELETE(request: Request): Promise<Response> {
     }
 
     const backupDir = path.join(process.cwd(), 'database_backups');
+    const requestedPath = resolveFileInDir(backupDir, filename);
+    if (!requestedPath) {
+        return NextResponse.json({ message: 'Invalid filename' }, { status: 400 });
+    }
     
     try {
         let deletedFiles = [];
@@ -150,17 +158,15 @@ export async function DELETE(request: Request): Promise<Response> {
                 }
             } else {
                 // For legacy backups, just delete the file itself
-                const filePath = path.join(backupDir, filename);
-                if (fs.existsSync(filePath)) {
-                    fs.unlinkSync(filePath);
+                if (fs.existsSync(requestedPath)) {
+                    fs.unlinkSync(requestedPath);
                     deletedFiles.push(filename);
                 }
             }
         } else {
             // Fallback: delete just the specified file
-            const filePath = path.join(backupDir, filename);
-            if (fs.existsSync(filePath)) {
-                fs.unlinkSync(filePath);
+            if (fs.existsSync(requestedPath)) {
+                fs.unlinkSync(requestedPath);
                 deletedFiles.push(filename);
             }
         }

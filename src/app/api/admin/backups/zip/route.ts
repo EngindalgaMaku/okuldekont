@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import archiver from 'archiver';
+import { resolveFileInDir } from '@/lib/safe-path';
 
 export async function GET(request: Request): Promise<Response> {
   const { searchParams } = new URL(request.url);
@@ -12,6 +13,9 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   const backupDir = path.join(process.cwd(), 'database_backups');
+  if (!resolveFileInDir(backupDir, filename)) {
+    return NextResponse.json({ message: 'Invalid filename' }, { status: 400 });
+  }
   
   // Extract base filename without extension
   const baseName = filename.replace('.json', '');
@@ -57,7 +61,7 @@ export async function GET(request: Request): Promise<Response> {
     // Set headers for download
     const headers = new Headers();
     headers.set('Content-Type', 'application/zip');
-    headers.set('Content-Disposition', `attachment; filename="${baseName}.zip"`);
+    headers.set('Content-Disposition', `attachment; filename="${encodeURIComponent(baseName)}.zip"`);
 
     // Convert archive to buffer
     const chunks: Buffer[] = [];

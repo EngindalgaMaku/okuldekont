@@ -60,7 +60,7 @@ export default function TeacherIssueModal({
     if (!confirm("Bu bildirimi silmek istediğinize emin misiniz?")) return;
     try {
       const res = await fetch(
-        `/api/teachers/issues?id=${id}&teacherId=${teacherId}`,
+        `/api/teachers/issues?id=${id}`,
         {
           method: "DELETE",
         }
@@ -108,7 +108,7 @@ export default function TeacherIssueModal({
     if (!teacherId) return;
     setLoadingHistory(true);
     try {
-      const res = await fetch(`/api/teachers/issues?teacherId=${teacherId}`);
+      const res = await fetch("/api/teachers/issues");
       if (res.ok) {
         const json = await res.json();
         setHistoryItems(json.data || []);
@@ -303,7 +303,6 @@ export default function TeacherIssueModal({
 
     try {
       const formData = new FormData();
-      formData.append("teacherId", teacherId);
       formData.append("category", category);
       formData.append("message", message);
       if (selectedCompany) formData.append("companyInfo", selectedCompany);
