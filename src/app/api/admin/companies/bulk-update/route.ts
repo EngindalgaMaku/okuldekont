@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getCurrentUserId } from "@/lib/current-user";
 import { getCompanyTypeLabel } from "@/lib/company-utils";
 import type { CompanyType } from "@/lib/company-utils";
 
@@ -52,6 +53,8 @@ export async function POST(request: Request) {
       details: [],
     };
 
+    const changedBy = await getCurrentUserId();
+
     // Process each company
     for (const companyId of companyIds) {
       try {
@@ -97,9 +100,17 @@ export async function POST(request: Request) {
             data: { companyType },
           });
 
-          // Note: History recording is temporarily disabled to avoid foreign key issues
-          // In production, you should get the actual user ID from the session
-          // and use it instead of "system"
+          await tx.companyHistory.create({
+            data: {
+              companyId,
+              changeType: "OTHER_UPDATE",
+              fieldName: "companyType",
+              previousValue: existingCompany.companyType,
+              newValue: companyType,
+              changedBy,
+              reason: reason || "Toplu işletme türü güncellemesi",
+            },
+          });
         });
 
         results.updated++;

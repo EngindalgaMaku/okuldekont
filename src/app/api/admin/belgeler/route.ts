@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { writeFile, mkdir } from 'fs/promises';
 import path from 'path';
 import { validateAuthAndRole } from '@/middleware/auth';
+import { uniqueFileSuffix } from '@/utils/dekontNaming';
 import { validateFileUpload, generateSecureFileName, quarantineFile } from '@/lib/file-security';
 
 export async function GET(request: NextRequest) {
@@ -171,7 +172,7 @@ export async function POST(request: NextRequest) {
 
       yukleyenKisi = `${ogretmen.name} ${ogretmen.surname} (Öğretmen)`;
       // İşletme paneli ile tutarlı dosya isimlendirme
-      yeniDosyaAdi = `${sanitizeName(belgeTuru)}_${sanitizeName(isletme.name)}_${sanitizeName(`${ogretmen.name}_${ogretmen.surname}`)}_${tarih}${fileExtension}`;
+      yeniDosyaAdi = `${sanitizeName(belgeTuru)}_${sanitizeName(isletme.name)}_${sanitizeName(`${ogretmen.name}_${ogretmen.surname}`)}_${tarih}_${uniqueFileSuffix()}${fileExtension}`;
 
       // Öğretmen belgesi için yeni Belge tablosunu kullan
       yeniBelge = await (prisma as any).belge.create({
@@ -193,7 +194,7 @@ export async function POST(request: NextRequest) {
 
       yukleyenKisi = `${isletme.contact} (İşletme)`;
       // İşletme paneli ile tutarlı dosya isimlendirme
-      yeniDosyaAdi = `${sanitizeName(belgeTuru)}_${sanitizeName(isletme.name)}_${sanitizeName(isletme.contact)}_${tarih}${fileExtension}`;
+      yeniDosyaAdi = `${sanitizeName(belgeTuru)}_${sanitizeName(isletme.name)}_${sanitizeName(isletme.contact)}_${tarih}_${uniqueFileSuffix()}${fileExtension}`;
 
       // İşletme belgesi için yeni Belge tablosunu kullan
       yeniBelge = await (prisma as any).belge.create({
@@ -221,7 +222,7 @@ export async function POST(request: NextRequest) {
     const bytes = await dosya.arrayBuffer();
     const buffer = Buffer.from(bytes);
     
-    await writeFile(filePath, buffer);
+    await writeFile(filePath, buffer, { flag: 'wx' });
 
     // Log successful secure upload
 

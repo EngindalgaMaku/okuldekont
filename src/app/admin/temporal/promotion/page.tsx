@@ -45,6 +45,7 @@ export default function PromotionPage() {
   const [selectedEducationYear, setSelectedEducationYear] = useState('')
   const [targetEducationYear, setTargetEducationYear] = useState('')
   const [educationYears, setEducationYears] = useState<any[]>([])
+  const [withoutEnrollment, setWithoutEnrollment] = useState(0)
   const [showConfirmModal, setShowConfirmModal] = useState(false)
 
   const fetchEducationYears = async () => {
@@ -84,14 +85,15 @@ export default function PromotionPage() {
         })
       })
 
-      if (!response.ok) throw new Error('Önizleme oluşturulamadı')
-      
       const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Önizleme oluşturulamadı')
       setPreview(data.preview || [])
+      setWithoutEnrollment(data.without_enrollment_count || 0)
+      if (!data.preview?.length) toast.error('Bu eğitim yılında yükseltilecek aktif öğrenci kaydı yok')
       setPromotionResults(null)
     } catch (error) {
       console.error('Önizleme oluşturma hatası:', error)
-      toast.error('Önizleme oluşturulurken bir hata oluştu')
+      toast.error((error as Error).message)
     }
     setPreviewLoading(false)
   }
@@ -121,15 +123,14 @@ export default function PromotionPage() {
         })
       })
 
-      if (!response.ok) throw new Error('Sınıf yükseltme başarısız')
-      
       const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Sınıf yükseltme başarısız')
       setPromotionResults(data)
       setPreview([])
       setShowConfirmModal(false)
     } catch (error) {
       console.error('Sınıf yükseltme hatası:', error)
-      toast.error('Sınıf yükseltme sırasında bir hata oluştu')
+      toast.error((error as Error).message)
     }
     setPromoting(false)
   }
@@ -264,6 +265,13 @@ export default function PromotionPage() {
           </div>
         </div>
 
+        {withoutEnrollment > 0 && (
+          <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 mb-8 text-sm text-amber-800">
+            <strong>{withoutEnrollment}</strong> öğrencinin hiçbir eğitim yılında sınıf kaydı yok. Bu öğrenciler
+            yükseltmeye girmez; öğrenci kartını açıp kaydettiğinizde aktif yıl için kayıt oluşur.
+          </div>
+        )}
+
         {/* Preview Results */}
         {preview.length > 0 && (
           <div className="bg-white/80 backdrop-blur-lg shadow-xl rounded-2xl border border-indigo-100 p-6 mb-8">
@@ -364,6 +372,15 @@ export default function PromotionPage() {
                 <div className="text-sm text-orange-600">Yeni Yıl Oluşturuldu</div>
               </div>
             </div>
+
+            {promotionResults.errors?.length > 0 && (
+              <div className="bg-red-50 rounded-lg p-4 border border-red-200 mb-4 text-sm text-red-800">
+                <h4 className="font-medium mb-2">Yükseltilemeyen öğrenciler ({promotionResults.errors.length})</h4>
+                {promotionResults.errors.map((e: any, i: number) => (
+                  <div key={i}>{e.studentName}: {e.error}</div>
+                ))}
+              </div>
+            )}
 
             {promotionResults.target_year && (
               <div className="bg-gray-50 rounded-lg p-4 border border-gray-200">

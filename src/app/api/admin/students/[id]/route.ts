@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { validateAuthAndRole } from '@/middleware/auth'
+import { gradeTypeOf, parseGrade } from '@/lib/class-grade'
 
 export async function GET(
   request: NextRequest,
@@ -152,65 +153,70 @@ export async function PUT(
       )
     }
 
-    // Determine grade type based on className
-    let gradeType: 'NORMAL' | 'MESEM' = 'NORMAL'
-    if (className.includes('MESEM') || className.toLowerCase().includes('mesem')) {
-      gradeType = 'MESEM'
-    }
-
-    // Extract grade number from className (e.g., "12F" -> "12", "MESEM 10A" -> "10")
-    const gradeMatch = className.match(/(\d+)/)
-    const gradeNumber = gradeMatch ? gradeMatch[1] : className
+    const newClassName = className.trim()
+    const newAlanId = alanId || currentStudent.alanId
+    const gradeType = gradeTypeOf(newClassName)
+    const classChanged = newClassName !== currentStudent.className || newAlanId !== currentStudent.alanId
 
     const now = new Date()
     const currentEnrollment = currentStudent.enrollments[0]
 
     // Start transaction to update student and create enrollment history
     const result = await prisma.$transaction(async (tx) => {
+      // Sınıf kaydı bağlantısı sınıf adıyla birlikte değişmeli
+      const classId = classChanged
+        ? (await tx.class.findFirst({ where: { name: newClassName, alanId: newAlanId }, select: { id: true } }))?.id ?? null
+        : currentStudent.classId
+
       // Update student basic info
       const updatedStudent = await tx.student.update({
         where: { id },
         data: {
           name: name.trim(),
           surname: surname.trim(),
-          className: className.trim(),
+          className: newClassName,
+          classId,
           number: number?.trim() || null,
           tcNo: tcNo?.trim() || null,
           phone: phone?.trim() || null,
           email: email?.trim() || null,
           parentName: parentName?.trim() || null,
           parentPhone: parentPhone?.trim() || null,
-          alanId: alanId || currentStudent.alanId
+          alanId: newAlanId
         }
       })
 
-      // Check if grade or enrollment info changed
-      const enrollmentChanged =
-        !currentEnrollment ||
-        currentEnrollment.grade !== parseInt(gradeNumber) ||
-        currentEnrollment.gradeType !== gradeType ||
-        currentEnrollment.educationYearId !== activeEducationYear.id
+      // Her öğrencinin bir eğitim yılında tek kaydı olur (studentId + educationYearId benzersiz).
+      // Yıl içindeki sınıf değişikliği mevcut kaydı günceller, yeni yıl için yeni kayıt açılır.
+      const yearEnrollment = await tx.studentEnrollment.findUnique({
+        where: { studentId_educationYearId: { studentId: id, educationYearId: activeEducationYear.id } }
+      })
+      const grade = parseGrade(newClassName) ?? yearEnrollment?.grade ?? currentEnrollment?.grade
 
-      if (enrollmentChanged) {
-        // Update current enrollment to PROMOTED if exists
+      if (yearEnrollment) {
+        // Öğrenci yeni yıla şimdiden yükseltildiyse eski yılın kapanmış kaydına dokunma
+        const editable = yearEnrollment.status === 'ACTIVE' ? yearEnrollment : currentEnrollment
+        if (editable && editable.className !== newClassName) {
+          await tx.studentEnrollment.update({
+            where: { id: editable.id },
+            data: { className: newClassName, classId, grade, gradeType }
+          })
+        }
+      } else if (grade !== undefined) {
         if (currentEnrollment) {
           await tx.studentEnrollment.update({
             where: { id: currentEnrollment.id },
-            data: {
-              status: 'PROMOTED',
-              promotionDate: now
-            }
+            data: { status: 'PROMOTED', promotionDate: now }
           })
         }
-
-        // Create new enrollment record
         await tx.studentEnrollment.create({
           data: {
             studentId: id,
             educationYearId: activeEducationYear.id,
-            className: className.trim(),
-            grade: parseInt(gradeNumber),
-            gradeType: gradeType,
+            classId,
+            className: newClassName,
+            grade,
+            gradeType,
             enrollmentDate: now,
             status: 'ACTIVE'
           }

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getActiveEducationYearId } from "@/lib/education-year";
 import { auditInternshipCreation } from "@/lib/audit-trail";
-import { getSystemUserId } from "@/lib/system-user";
+import { getCurrentUserId } from "@/lib/current-user";
 import { validateAuthAndRole } from "@/middleware/auth";
 
 export async function GET(request: Request) {
@@ -262,7 +262,6 @@ export async function POST(request: Request) {
       terminationDate,
       terminationReason,
       terminationNotes,
-      performedBy,
     } = await request.json();
 
     if (!studentId || !companyId || !teacherId || !startDate || !endDate) {
@@ -368,8 +367,7 @@ export async function POST(request: Request) {
       });
     }
 
-    // Get real system user ID if performedBy not provided
-    const realPerformedBy = performedBy || (await getSystemUserId());
+    const realPerformedBy = await getCurrentUserId();
 
     // Use transaction to ensure both internship and history are created
     const result = await prisma.$transaction(async (prisma) => {
@@ -384,6 +382,11 @@ export async function POST(request: Request) {
         status,
         terminationDate:
           status === "TERMINATED" ? new Date(terminationDate) : null,
+        ...(status === "TERMINATED" && {
+          terminationReason,
+          terminationNotes: terminationNotes || null,
+          terminatedBy: realPerformedBy,
+        }),
       };
 
       const internship = await prisma.staj.create({
@@ -399,6 +402,18 @@ export async function POST(request: Request) {
           educationYear: true,
         },
       });
+
+      // Aktif staj, öğrenci ve işletme kartlarına da yansımalı
+      if (status === "ACTIVE") {
+        await prisma.student.update({
+          where: { id: studentId },
+          data: { companyId },
+        });
+        await prisma.companyProfile.updateMany({
+          where: { id: companyId, teacherId: null },
+          data: { teacherId, teacherAssignedAt: new Date() },
+        });
+      }
 
       // Get teacher and company info for detailed history
       const teacherInfo = await prisma.teacherProfile.findUnique({
@@ -627,8 +642,7 @@ export async function PATCH(request: Request) {
         );
       }
 
-      // Get system user ID for audit trail
-      const performedBy = await getSystemUserId();
+      const performedBy = await getCurrentUserId();
 
       // Update internship dates in transaction
       const result = await prisma.$transaction(async (prisma) => {
@@ -638,6 +652,8 @@ export async function PATCH(request: Request) {
           data: {
             startDate: start,
             endDate: end,
+            lastModifiedBy: performedBy,
+            lastModifiedAt: new Date(),
           },
           include: {
             student: {

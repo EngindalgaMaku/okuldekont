@@ -51,21 +51,23 @@ export async function POST(request: Request) {
       )
     }
 
-    // Eğer yeni yıl aktif olarak ayarlanıyorsa, diğerlerini pasif yap
-    if (active) {
-      await prisma.egitimYili.updateMany({
-        where: { active: true },
-        data: { active: false }
-      })
-    }
+    // Yeni yıl kaydedilemezse eski yıl aktif kalsın diye iki adım birlikte yapılır
+    const educationYear = await prisma.$transaction(async (tx) => {
+      if (active) {
+        await tx.egitimYili.updateMany({
+          where: { active: true },
+          data: { active: false }
+        })
+      }
 
-    const educationYear = await prisma.egitimYili.create({
+      return tx.egitimYili.create({
       data: {
         year,
         startDate: startDate ? new Date(startDate) : null,
         endDate: endDate ? new Date(endDate) : null,
         active: active || false
       }
+    })
     })
 
     return NextResponse.json(educationYear, { status: 201 })
@@ -91,9 +93,10 @@ export async function PUT(request: Request) {
       )
     }
 
-    // Eğer yıl aktif olarak ayarlanıyorsa, diğerlerini pasif yap
+    // Güncelleme başarısız olursa sistem aktif yılsız kalmasın diye iki adım birlikte yapılır
+    const educationYear = await prisma.$transaction(async (tx) => {
     if (active) {
-      await prisma.egitimYili.updateMany({
+      await tx.egitimYili.updateMany({
         where: { 
           active: true,
           id: { not: id }
@@ -102,7 +105,7 @@ export async function PUT(request: Request) {
       })
     }
 
-    const educationYear = await prisma.egitimYili.update({
+    return tx.egitimYili.update({
       where: { id },
       data: {
         year,
@@ -110,6 +113,7 @@ export async function PUT(request: Request) {
         endDate: endDate ? new Date(endDate) : null,
         active
       }
+    })
     })
 
     return NextResponse.json(educationYear)

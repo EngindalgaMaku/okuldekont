@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { getCurrentUserId } from '@/lib/current-user'
 
 export async function POST(
   request: NextRequest,
@@ -8,14 +9,8 @@ export async function POST(
   try {
     const { id } = await params
     const body = await request.json()
-    const { action, adminId } = body // action: 'archive' | 'unarchive'
-
-    if (!adminId) {
-      return NextResponse.json(
-        { error: 'Admin ID gerekli' },
-        { status: 400 }
-      )
-    }
+    const { action } = body // action: 'archive' | 'unarchive'
+    const adminId = await getCurrentUserId()
 
     // Eğitim yılını kontrol et
     const educationYear = await prisma.egitimYili.findUnique({

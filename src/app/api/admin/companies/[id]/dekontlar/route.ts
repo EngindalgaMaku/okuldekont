@@ -262,7 +262,7 @@ export async function POST(
         // Convert File to Buffer and save
         const bytes = await dosya.arrayBuffer();
         const buffer = Buffer.from(bytes);
-        await writeFile(filePath, buffer);
+        await writeFile(filePath, buffer, { flag: "wx" });
 
         // Set public URL
         fileUrl = `/uploads/dekontlar/${fileName}`;
@@ -275,10 +275,12 @@ export async function POST(
       }
     }
 
-    // Encrypt financial data before storage
-    const encryptedAmount = miktar
-      ? encryptFinancialData(miktar.toString())
-      : null;
+    // Aynı ay için ek dekontlara sıradaki numarayı ver (stajId+ay+yıl+sıra benzersiz)
+    const lastDekont = await prisma.dekont.findFirst({
+      where: { stajId, month: ay, year: yil },
+      orderBy: { sequenceNumber: "desc" },
+      select: { sequenceNumber: true },
+    });
 
     // Create the dekont with conditional teacherId and encrypted amount
     const dekontData: any = {
@@ -287,7 +289,8 @@ export async function POST(
       companyId: companyId,
       month: ay,
       year: yil,
-      amount: encryptedAmount,
+      sequenceNumber: (lastDekont?.sequenceNumber ?? 0) + 1,
+      amount: miktar || null, // Decimal sütun, şifreli metin kabul etmez
       fileUrl: fileUrl,
       status: "PENDING",
       paymentDate: new Date(),

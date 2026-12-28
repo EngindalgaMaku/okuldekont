@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
+import { getCurrentUserId } from '@/lib/current-user'
 
 export async function GET(
   request: NextRequest,
@@ -108,7 +109,8 @@ export async function PUT(
       const currentValue = (currentCompany as any)[field]
       const newValue = data[field]
       
-      if (currentValue !== newValue) {
+      // Gönderilmeyen alan güncellenmez, geçmişe de yazılmaz
+      if (newValue !== undefined && currentValue !== newValue) {
         changes.push({
           fieldName: field,
           changeType,
@@ -117,6 +119,8 @@ export async function PUT(
         })
       }
     })
+
+    const changedBy = await getCurrentUserId()
 
     // Update company and create history records in a transaction
     const result = await prisma.$transaction(async (tx) => {
@@ -165,7 +169,7 @@ export async function PUT(
               previousValue: change.previousValue ? String(change.previousValue) : null,
               newValue: change.newValue ? String(change.newValue) : null,
               validFrom: now,
-              changedBy: 'cmdbwoyma0001qva4qnz7qde5', // TODO: Get actual admin ID from session
+              changedBy,
               reason: 'Admin tarafından güncellendi'
             }
           })

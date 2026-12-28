@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getActiveEducationYearId } from '@/lib/education-year'
-import { auditInternshipCreation } from '@/lib/audit-trail'
-import { getSystemUserId } from '@/lib/system-user'
+import { getCurrentUserId } from '@/lib/current-user'
 
 export async function GET(
   request: NextRequest,
@@ -80,8 +79,23 @@ export async function POST(
 
     // Calculate end date (150 days from start date)
     const startDate = new Date(data.startDate)
+    if (!data.studentId || isNaN(startDate.getTime())) {
+      return NextResponse.json({ error: 'Öğrenci ve geçerli bir başlangıç tarihi gereklidir' }, { status: 400 })
+    }
+
+    const existing = await prisma.staj.findFirst({
+      where: { studentId: data.studentId, educationYearId, archived: false, status: 'ACTIVE' },
+      include: { company: { select: { name: true } } }
+    })
+    if (existing) {
+      return NextResponse.json(
+        { error: `Öğrencinin ${existing.company.name} işletmesinde aktif stajı var. Önce onu fesih edin.` },
+        { status: 409 }
+      )
+    }
+
     const endDate = new Date(startDate.getTime() + 150 * 24 * 60 * 60 * 1000)
-    const performedBy = data.performedBy || await getSystemUserId()
+    const performedBy = await getCurrentUserId()
 
     // Use transaction to ensure both internship and history are created
     const result = await prisma.$transaction(async (prisma) => {
@@ -89,7 +103,7 @@ export async function POST(
         data: {
           studentId: data.studentId,
           companyId: id,
-          teacherId: company.teacherId || '', // Use company's teacher or empty string
+          teacherId: company.teacherId, // Koordinatör yoksa null; boş metin yabancı anahtar hatası verir
           educationYearId,
           startDate: startDate,
           endDate: endDate,
@@ -120,7 +134,7 @@ export async function POST(
           newData: JSON.stringify({
             studentId: data.studentId,
             companyId: id,
-            teacherId: company.teacherId || '',
+            teacherId: company.teacherId,
             educationYearId,
             startDate: startDate,
             endDate: endDate,

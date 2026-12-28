@@ -7,11 +7,6 @@ import { join } from "path";
 import { existsSync } from "fs";
 import { validateAuthAndRole } from "@/middleware/auth";
 import {
-  encryptFinancialData,
-  decryptFinancialData,
-  maskFinancialData,
-} from "@/lib/encryption";
-import {
   validateAndSanitize,
   validateDekont,
   sanitizeString,
@@ -327,7 +322,7 @@ export async function POST(request: Request) {
         // SAVE FILE
         const bytes = await file.arrayBuffer();
         const buffer = Buffer.from(bytes);
-        await writeFile(filePath, buffer);
+        await writeFile(filePath, buffer, { flag: "wx" });
 
         // VERIFY FILE SAVED
         const fs = require("fs");
@@ -339,18 +334,13 @@ export async function POST(request: Request) {
           continue;
         }
 
-        // ENCRYPT AMOUNT
-        const encryptedAmount = processedAmount
-          ? encryptFinancialData(processedAmount.toString())
-          : null;
-
         // CREATE DEKONT RECORD
         const createDekontData = {
           stajId: staj.id,
           companyId: staj.companyId,
           teacherId: teacherId,
           studentId: staj.studentId,
-          amount: encryptedAmount,
+          amount: processedAmount ?? null, // Decimal sütun, şifreli metin kabul etmez
           paymentDate: new Date(),
           month: month,
           year: year,

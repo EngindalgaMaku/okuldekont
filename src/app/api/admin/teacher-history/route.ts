@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { getCurrentUserId } from '@/lib/current-user';
 
 // Temporal enum types (until Prisma client is regenerated)
 type TeacherChangeType = 'PERSONAL_INFO_UPDATE' | 'CONTACT_INFO_UPDATE' | 'FIELD_ASSIGNMENT_UPDATE' | 'POSITION_UPDATE' | 'STATUS_UPDATE' | 'OTHER_UPDATE';
@@ -179,10 +180,11 @@ export async function POST(request: NextRequest) {
       fieldName,
       previousValue,
       newValue,
-      changedBy,
       reason,
       notes
     } = body;
+
+    const changedBy = await getCurrentUserId();
 
     // Aynı alan için önceki kaydın validTo'sunu güncelle
     const previousRecord = await (prisma as any).teacherHistory.findFirst({

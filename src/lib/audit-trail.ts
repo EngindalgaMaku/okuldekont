@@ -60,7 +60,7 @@ export async function getInternshipAuditTrail(internshipId: string) {
       performerEmail: record.performer.email,
       performerName: record.performer.teacherProfile
         ? `${record.performer.teacherProfile.name} ${record.performer.teacherProfile.surname}`
-        : record.performer.adminProfile?.name || 'System Admin',
+        : record.performer.adminProfile?.name || record.performer.email,
       reason: record.reason,
       notes: record.notes,
       previousData: record.previousData,
@@ -114,7 +114,7 @@ export async function getStudentInternshipHistory(studentId: string) {
       educationYear: record.internship.educationYear.year,
       performerName: record.performer.teacherProfile
         ? `${record.performer.teacherProfile.name} ${record.performer.teacherProfile.surname}`
-        : record.performer.adminProfile?.name || 'System Admin',
+        : record.performer.adminProfile?.name || record.performer.email,
       reason: record.reason,
       notes: record.notes,
       previousData: record.previousData,

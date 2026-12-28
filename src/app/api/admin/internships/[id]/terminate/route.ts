@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getSystemUserId } from '@/lib/system-user';
+import { getCurrentUserId } from '@/lib/current-user';
+import { syncAfterInternshipEnd } from '@/lib/internship-links';
 
 export async function POST(
   request: NextRequest,
@@ -8,7 +9,7 @@ export async function POST(
 ) {
   const { id } = await params;
   try {
-    const { reason, notes, documentId, terminatedBy: requestedTerminatedBy, terminationDate } = await request.json();
+    const { reason, notes, documentId, terminationDate } = await request.json();
 
     if (!reason) {
       return NextResponse.json(
@@ -64,11 +65,11 @@ export async function POST(
       }
     }
 
-    // Fesihi yapan kullanıcı bulunamazsa (ör. eski ekranlardan gelen sahte id) sistem kullanıcısına düş
-    const terminator = requestedTerminatedBy
-      ? await prisma.user.findUnique({ where: { id: requestedTerminatedBy } })
-      : null;
-    const terminatedBy = terminator ? terminator.id : await getSystemUserId();
+    if (terminationDate && isNaN(new Date(terminationDate).getTime())) {
+      return NextResponse.json({ error: 'Geçersiz fesih tarihi' }, { status: 400 });
+    }
+
+    const terminatedBy = await getCurrentUserId();
 
     // Use provided termination date or current date
     const finalTerminationDate = terminationDate ? new Date(terminationDate) : new Date();
@@ -87,7 +88,7 @@ export async function POST(
           terminationDocumentId: documentId || null,
           terminationNotes: notes || null,
           lastModifiedBy: terminatedBy,
-          lastModifiedAt: finalTerminationDate
+          lastModifiedAt: new Date()
         },
         include: {
           student: true,
@@ -97,33 +98,7 @@ export async function POST(
         }
       });
 
-      // Update student's company assignment to null
-      await tx.student.update({
-        where: { id: currentInternship.studentId },
-        data: { companyId: null }
-      });
-
-      // Check if company has any other active internships in the same education year
-      const remainingActiveInternships = await tx.staj.count({
-        where: {
-          companyId: currentInternship.companyId,
-          educationYearId: currentInternship.educationYearId,
-          archived: false,
-          status: 'ACTIVE',
-          id: { not: id } // Exclude the current internship being terminated
-        }
-      });
-
-      // If no active internships remain, remove teacher assignment from company
-      if (remainingActiveInternships === 0) {
-        await tx.companyProfile.update({
-          where: { id: currentInternship.companyId },
-          data: {
-            teacherId: null,
-            teacherAssignedAt: null
-          }
-        });
-      }
+      await syncAfterInternshipEnd(tx, currentInternship);
 
       // Get terminator and teacher info for detailed history
       const terminatorInfo = await tx.user.findUnique({

@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { writeFile, mkdir } from 'fs/promises'
 import path from 'path'
 import { validateAuthAndRole } from '@/middleware/auth'
+import { uniqueFileSuffix } from '@/utils/dekontNaming'
 import { validateFileUpload, generateSecureFileName, quarantineFile } from '@/lib/file-security'
 
 // Next.js cache'ini devre dışı bırak
@@ -121,7 +122,7 @@ export async function POST(
     const fileExtension = path.extname(secureFileName)
     const tarih = new Date().toISOString().split('T')[0] // YYYY-MM-DD formatı
 
-    const yeniDosyaAdi = `${sanitizeName(belgeTuru)}_${sanitizeName(isletme.name)}_${sanitizeName(isletme.contact)}_${tarih}${fileExtension}`
+    const yeniDosyaAdi = `${sanitizeName(belgeTuru)}_${sanitizeName(isletme.name)}_${sanitizeName(isletme.contact)}_${tarih}_${uniqueFileSuffix()}${fileExtension}`
 
     // Dosyayı kaydet
     const uploadDir = path.join(process.cwd(), 'public', 'uploads', 'belgeler')
@@ -137,7 +138,7 @@ export async function POST(
       const bytes = await dosya.arrayBuffer()
       const buffer = Buffer.from(bytes)
       
-      await writeFile(filePath, buffer)
+      await writeFile(filePath, buffer, { flag: 'wx' })
       
       // Log successful secure upload
     } catch (fileError) {

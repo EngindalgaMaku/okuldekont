@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { getCurrentUserId } from '@/lib/current-user'
 
 // Temporal enum types (until Prisma client is regenerated)
 type StudentChangeType = 'PERSONAL_INFO_UPDATE' | 'CONTACT_INFO_UPDATE' | 'PARENT_INFO_UPDATE' | 'SCHOOL_INFO_UPDATE' | 'OTHER_UPDATE'
@@ -107,7 +108,6 @@ export async function POST(request: NextRequest) {
       fieldName,
       previousValue,
       newValue,
-      changedBy,
       reason,
       notes
     } = body
@@ -130,17 +130,7 @@ export async function POST(request: NextRequest) {
       }, { status: 404 })
     }
 
-    // Get any admin user for changedBy field
-    const adminUser = await prisma.user.findFirst({
-      where: { role: 'ADMIN' }
-    })
-
-    if (!adminUser) {
-      return NextResponse.json({
-        success: false,
-        error: 'No admin user found'
-      }, { status: 404 })
-    }
+    const changedBy = await getCurrentUserId()
 
     // Aynı alan için önceki kaydın validTo'sunu güncelle
     const previousRecord = await (prisma as any).studentHistory.findFirst({
@@ -173,7 +163,7 @@ export async function POST(request: NextRequest) {
           previousValue: previousValue ? JSON.stringify(previousValue) : null,
           newValue: newValue ? JSON.stringify(newValue) : null,
           validFrom: now,
-          changedBy: adminUser.id,
+          changedBy,
           reason,
           notes
         },

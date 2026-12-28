@@ -64,8 +64,15 @@ export function getMonthName(month: number): string {
 }
 
 /**
+ * Aynı bilgilerle yüklenen dosyaların birbirinin üzerine yazılmasını önleyen kısa ek
+ */
+export function uniqueFileSuffix(): string {
+  return globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+}
+
+/**
  * Anlamlı dekont dosya ismi oluşturur
- * Format: ad_soyad_sinif_no_alan_isletme_ay_yil[_ek_sayı].uzantı
+ * Format: ad_soyad_sinif_no_alan_isletme_ay_yil[_ek_sayı]_benzersiz.uzantı
  */
 export function generateDekontFileName(data: DekontNamingData): string {
   const {
@@ -114,6 +121,8 @@ export function generateDekontFileName(data: DekontNamingData): string {
     parts.push(`ek${additionalIndex}`)
   }
   
+  parts.push(uniqueFileSuffix())
+
   // Dosya ismini oluştur
   const fileName = parts.join('_') + '.' + fileExtension
   

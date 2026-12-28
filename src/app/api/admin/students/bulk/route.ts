@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { validateAuthAndRole } from '@/middleware/auth'
+import { enrollStudents } from '@/lib/enrollment'
 
 export async function POST(request: Request) {
   // KRİTİK KVKK KORUMA: Toplu öğrenci kişisel veri oluşturma - SADECE ADMIN
@@ -99,6 +100,14 @@ export async function POST(request: Request) {
       })),
       skipDuplicates: true
     })
+
+    // Yıl sonunda sınıf yükseltmeye girebilmeleri için dönem kayıtlarını aç
+    await enrollStudents(
+      await prisma.student.findMany({
+        where: { alanId, number: { in: numbers } },
+        select: { id: true, className: true, classId: true }
+      })
+    )
 
     return NextResponse.json({
       success: true,

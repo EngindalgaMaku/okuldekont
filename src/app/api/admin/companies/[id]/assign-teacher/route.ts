@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { getSystemUserId } from '@/lib/system-user'
+import { getCurrentUserId } from '@/lib/current-user'
 import { getActiveEducationYearId } from '@/lib/education-year'
 
 export async function POST(
@@ -9,10 +9,9 @@ export async function POST(
 ) {
   try {
     const { id: companyId } = await params
-    const { teacherId, reason, notes, assignedBy } = await request.json()
+    const { teacherId, reason, notes } = await request.json()
     
-    // Always use system user ID to avoid foreign key constraint issues
-    const currentUserId = await getSystemUserId()
+    const currentUserId = await getCurrentUserId()
     
     const result = await prisma.$transaction(async (prisma) => {
       // Get current company with teacher info
@@ -31,7 +30,8 @@ export async function POST(
       const updatedCompany = await prisma.companyProfile.update({
         where: { id: companyId },
         data: {
-          teacherId: teacherId || null
+          teacherId: teacherId || null,
+          teacherAssignedAt: teacherId ? new Date() : null
         },
         include: {
           teacher: {
@@ -60,8 +60,21 @@ export async function POST(
           archived: false,
           status: 'ACTIVE'
         },
-        data: { teacherId: teacherId || null }
+        data: { teacherId: teacherId || null, lastModifiedBy: currentUserId, lastModifiedAt: new Date() }
       })
+
+      if ((teacherId || null) !== previousTeacherId) {
+        await prisma.teacherAssignmentHistory.create({
+          data: {
+            companyId,
+            teacherId: teacherId || null,
+            previousTeacherId,
+            assignedBy: currentUserId,
+            reason: reason?.trim() || null,
+            notes: notes?.trim() || null
+          }
+        })
+      }
 
       // Get teacher info for detailed history
       const teacherInfo = teacherId ? await prisma.teacherProfile.findUnique({

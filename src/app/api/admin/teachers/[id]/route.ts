@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
+import { getCurrentUserId } from '@/lib/current-user';
 
 export async function GET(
   request: NextRequest,
@@ -90,6 +91,7 @@ export async function PUT(
     }
 
     // Transaction ile güncelleme ve geçmiş kaydı oluştur
+    const changedBy = await getCurrentUserId();
     const result = await prisma.$transaction(async (tx) => {
       const now = new Date();
       
@@ -170,16 +172,6 @@ export async function PUT(
       for (const change of changes) {
         
         try {
-          // Admin user'ı bul
-          const adminUser = await tx.user.findFirst({
-            where: { role: 'ADMIN' }
-          });
-          
-          if (!adminUser) {
-            console.error('Admin user bulunamadı');
-            continue;
-          }
-
           // Raw SQL ile history kaydı oluştur
           const historyId = `th_${Date.now()}_${Math.random().toString(36).substring(2)}`;
           
@@ -190,7 +182,7 @@ export async function PUT(
             ) VALUES (
               ${historyId}, ${id}, ${change.changeType}, ${change.fieldName},
               ${change.previousValue || null}, ${change.newValue || null},
-              NOW(), ${adminUser.id}, ${change.reason || null}, 0
+              NOW(), ${changedBy}, ${change.reason || null}, 0
             )
           `;
           

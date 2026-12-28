@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { PrismaClient } from "@prisma/client";
-
-const prisma = new PrismaClient();
+import { prisma } from "@/lib/prisma";
+import { getCurrentUserId } from "@/lib/current-user";
 
 interface ImportRow {
   sinif: string;
@@ -54,6 +53,8 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
+
+    const performedBy = await getCurrentUserId();
 
     for (const row of data) {
       try {
@@ -176,7 +177,7 @@ export async function POST(request: NextRequest) {
                   data: {
                     companyId: company.id,
                     teacherId: teacher.id,
-                    assignedBy: companyUser.id,
+                    assignedBy: performedBy,
                     reason: "Excel import ile otomatik atama",
                   },
                 });
@@ -327,7 +328,7 @@ export async function POST(request: NextRequest) {
                   new Date(Date.now() + 365 * 24 * 60 * 60 * 1000)
               );
 
-              await tx.staj.create({
+              const created = await tx.staj.create({
                 data: {
                   studentId: student.id,
                   companyId: company.id,
@@ -338,6 +339,20 @@ export async function POST(request: NextRequest) {
                   status: "ACTIVE",
                 },
               });
+              await tx.internshipHistory.create({
+                data: {
+                  internshipId: created.id,
+                  action: "CREATED",
+                  newData: JSON.stringify({
+                    companyId: company.id,
+                    teacherId: teacher?.id || null,
+                    startDate,
+                    endDate,
+                  }),
+                  performedBy,
+                  reason: "Excel ile içe aktarıldı",
+                },
+              });
             } else {
               // Mevcut staj kaydını bu yılki koordinatör ve işletmeye göre güncelle
               await tx.staj.update({
@@ -345,8 +360,35 @@ export async function POST(request: NextRequest) {
                 data: {
                   companyId: company.id,
                   teacherId: teacher?.id || existingInternship.teacherId,
+                  lastModifiedBy: performedBy,
+                  lastModifiedAt: new Date(),
                 },
               });
+              const companyChanged =
+                existingInternship.companyId !== company.id;
+              if (
+                companyChanged ||
+                (teacher && teacher.id !== existingInternship.teacherId)
+              ) {
+                await tx.internshipHistory.create({
+                  data: {
+                    internshipId: existingInternship.id,
+                    action: companyChanged
+                      ? "COMPANY_CHANGED"
+                      : "TEACHER_CHANGED",
+                    previousData: JSON.stringify({
+                      companyId: existingInternship.companyId,
+                      teacherId: existingInternship.teacherId,
+                    }),
+                    newData: JSON.stringify({
+                      companyId: company.id,
+                      teacherId: teacher?.id || existingInternship.teacherId,
+                    }),
+                    performedBy,
+                    reason: "Excel ile içe aktarıldı",
+                  },
+                });
+              }
             }
           }
 

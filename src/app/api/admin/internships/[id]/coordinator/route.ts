@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { createAuditTrailEntry, auditActions } from '@/lib/audit-trail';
-import { getSystemUserId } from '@/lib/system-user';
+import { auditActions } from '@/lib/audit-trail';
+import { getCurrentUserId } from '@/lib/current-user';
 import { getActiveEducationYearId } from '@/lib/education-year';
 
 export async function PUT(
@@ -63,8 +63,7 @@ export async function PUT(
       }
     });
 
-    // Get system user ID before transaction
-    const systemUserId = await getSystemUserId();
+    const currentUserId = await getCurrentUserId();
 
     // Transaction ile işletme koordinatörünü ve tüm stajları birlikte güncelle
     const result = await prisma.$transaction(async (tx) => {
@@ -88,7 +87,7 @@ export async function PUT(
                 previousTeacherId: internship.teacherId,
                 teacherId: teacherId,
                 assignedAt: new Date(),
-                assignedBy: systemUserId,
+                assignedBy: currentUserId,
                 reason: 'Koordinatör değişikliği'
               }
             });
@@ -97,7 +96,7 @@ export async function PUT(
           // Stajı güncelle
           const updated = await tx.staj.update({
             where: { id: internship.id },
-            data: { teacherId },
+            data: { teacherId, lastModifiedBy: currentUserId, lastModifiedAt: new Date() },
             include: {
               student: true,
               company: true,
@@ -118,7 +117,7 @@ export async function PUT(
                 teacherId: teacherId,
                 status: internship.status
               }),
-              performedBy: await getSystemUserId(),
+              performedBy: currentUserId,
               reason: `Koordinatör değişikliği: ${internship.teacher?.name || 'Bilinmeyen'} -> ${newTeacher.name}`,
               notes: `İşletme genelinde koordinatör değişikliği yapıldı`
             }

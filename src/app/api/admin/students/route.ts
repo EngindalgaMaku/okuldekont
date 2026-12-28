@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { validateAuthAndRole } from "@/middleware/auth";
+import { enrollStudents } from "@/lib/enrollment";
 import { getActiveEducationYearId } from "@/lib/education-year";
 
 export async function GET(request: NextRequest) {
@@ -321,6 +322,8 @@ export async function POST(request: NextRequest) {
         },
       },
     });
+
+    await enrollStudents([newStudent]);
 
     return NextResponse.json({
       success: true,

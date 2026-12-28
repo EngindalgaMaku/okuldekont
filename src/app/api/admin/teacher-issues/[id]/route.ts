@@ -32,7 +32,7 @@ export async function PATCH(
       updateData.status = status;
       if (status === "RESOLVED") {
         updateData.resolvedAt = new Date();
-        updateData.resolvedBy = (session.user as any)?.name || "Admin";
+        updateData.resolvedBy = session.user.name || session.user.email || "Admin";
       }
     }
     if (adminNote !== undefined) {

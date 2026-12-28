@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { auditInternshipCreation, auditInternshipAssignment } from '@/lib/audit-trail'
 import { getActiveEducationYearId } from '@/lib/education-year'
-import { getSystemUserId } from '@/lib/system-user'
+import { getCurrentUserId } from '@/lib/current-user'
+import { syncAfterInternshipEnd } from '@/lib/internship-links'
 
 export async function POST(
   request: NextRequest,
@@ -19,8 +19,26 @@ export async function POST(
       )
     }
 
-    // Get real system user ID
-    const currentUserId = await getSystemUserId()
+    const currentUserId = await getCurrentUserId()
+
+    // Başka işletmede aktif stajı varken atama yapılırsa öğrenci kartı ile staj kaydı çelişir
+    const activeYearId = await getActiveEducationYearId()
+    const conflicting = await prisma.staj.findFirst({
+      where: {
+        studentId,
+        educationYearId: activeYearId,
+        archived: false,
+        status: 'ACTIVE',
+        companyId: { not: companyId }
+      },
+      include: { company: { select: { name: true } } }
+    })
+    if (conflicting) {
+      return NextResponse.json(
+        { error: `Öğrencinin ${conflicting.company.name} işletmesinde aktif stajı var. Önce onu fesih edin.` },
+        { status: 409 }
+      )
+    }
 
     // Start a transaction to ensure data consistency
     const result = await prisma.$transaction(async (prisma) => {
@@ -48,8 +66,7 @@ export async function POST(
           studentId,
           educationYearId,
           archived: false,
-          status: 'ACTIVE',
-          terminationDate: null
+          status: 'ACTIVE'
         }
       })
 
@@ -63,6 +80,13 @@ export async function POST(
         // Use provided teacherId or company's assigned teacher
         const finalTeacherId = teacherId || updatedStudent.company?.teacherId || null
         
+        if (finalTeacherId && !updatedStudent.company?.teacherId) {
+          await prisma.companyProfile.update({
+            where: { id: companyId },
+            data: { teacherId: finalTeacherId, teacherAssignedAt: new Date() }
+          })
+        }
+
         // Create internship record
         const createdInternship = await prisma.staj.create({
           data: {
@@ -169,8 +193,7 @@ export async function DELETE(
       )
     }
 
-    // Get real system user ID
-    const currentUserId = await getSystemUserId()
+    const currentUserId = await getCurrentUserId()
 
     // Start transaction to ensure data consistency with extended timeout
     const result = await prisma.$transaction(async (prisma) => {
@@ -186,10 +209,6 @@ export async function DELETE(
         throw new Error('Öğrenci bulunamadı')
       }
 
-      if (!student.companyId || !student.company) {
-        throw new Error('Bu öğrenci herhangi bir işletmeye atanmamış')
-      }
-
       // 2. Get active internships for this student in the active education year (if any exist)
       const activeEducationYearId = await getActiveEducationYearId()
       const activeInternships = await prisma.staj.findMany({
@@ -197,8 +216,7 @@ export async function DELETE(
           studentId,
           educationYearId: activeEducationYearId,
           archived: false,
-          status: 'ACTIVE',
-          terminationDate: null
+          status: 'ACTIVE'
         },
         include: {
           student: true,
@@ -206,6 +224,10 @@ export async function DELETE(
           teacher: true
         }
       })
+
+      if (!student.companyId && activeInternships.length === 0) {
+        throw new Error('Bu öğrenci herhangi bir işletmeye atanmamış')
+      }
 
       let terminatedInternshipsCount = 0
 
@@ -223,7 +245,9 @@ export async function DELETE(
             terminationDate: finalTerminationDate,
             terminationReason: reason.trim(),
             terminationNotes: notes?.trim() || null,
-            terminatedBy: currentUserId
+            terminatedBy: currentUserId,
+            lastModifiedBy: currentUserId,
+            lastModifiedAt: new Date()
           }
         })
 
@@ -265,33 +289,16 @@ export async function DELETE(
         data: { companyId: null }
       })
 
-      // 5. Check if company has any remaining active internships after termination
-      if (activeInternships.length > 0) {
-        const companyId = student.companyId;
-        const remainingActiveInternships = await prisma.staj.count({
-          where: {
-            companyId: companyId,
-            status: 'ACTIVE'
-          }
-        });
-
-        // If no active internships remain, remove teacher assignment from company
-        if (remainingActiveInternships === 0) {
-          await prisma.companyProfile.update({
-            where: { id: companyId },
-            data: {
-              teacherId: null,
-              teacherAssignedAt: null
-            }
-          });
-        }
+      // 5. İşletmede aktif staj kalmadıysa koordinatör atamasını kaldır
+      for (const internship of activeInternships) {
+        await syncAfterInternshipEnd(prisma, internship)
       }
 
       return {
         student,
         terminatedInternships: activeInternships,
         terminatedCount: terminatedInternshipsCount,
-        companyName: student.company.name
+        companyName: activeInternships[0]?.company.name ?? student.company?.name ?? 'İşletme'
       }
     }, {
       timeout: 15000 // 15 saniye timeout

@@ -572,25 +572,15 @@ export default function ExcelImportModal({
                                 Hatalar:
                               </h4>
                               <div className="max-h-32 overflow-y-auto space-y-1">
-                                {importResult.details.errors
-                                  .slice(0, 10)
-                                  .map((error, index) => (
+                                {importResult.details.errors.map(
+                                  (error, index) => (
                                     <div
                                       key={index}
                                       className="text-sm text-red-800 bg-red-100 p-2 rounded"
                                     >
-                                      <span className="font-medium">
-                                        Satır {error.row}:
-                                      </span>{" "}
                                       {error.message}
                                     </div>
-                                  ))}
-                                {importResult.details.errors.length > 10 && (
-                                  <div className="text-sm text-red-700 italic">
-                                    ... ve{" "}
-                                    {importResult.details.errors.length - 10}{" "}
-                                    hata daha
-                                  </div>
+                                  )
                                 )}
                               </div>
                             </div>

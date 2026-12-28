@@ -490,7 +490,7 @@ export async function POST(
         // Convert File to Buffer and save
         const bytes = await dosya.arrayBuffer();
         const buffer = Buffer.from(bytes);
-        await writeFile(filePath, buffer);
+        await writeFile(filePath, buffer, { flag: "wx" });
 
         // Dosya gerçekten oluşturuldu mu kontrol et
         const fs = require("fs");

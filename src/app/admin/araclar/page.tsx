@@ -18,6 +18,7 @@ import {
   TestTube2,
   Database,
   CalendarX,
+  SearchCheck,
 } from "lucide-react";
 
 interface Tool {
@@ -104,6 +105,15 @@ const tools: Tool[] = [
     href: "/admin/araclar/fesih-tarihleri",
     color: "text-rose-600",
     bgColor: "bg-rose-50 hover:bg-rose-100",
+  },
+  {
+    id: "veri-dogrulugu",
+    title: "Veri Doğruluğu Kontrolü",
+    description: "Yanlış yıla bağlanmış dekontları ve yanlış işletmeye aktarılmış ödemeleri listeleyin",
+    icon: SearchCheck,
+    href: "/admin/araclar/veri-dogrulugu",
+    color: "text-amber-600",
+    bgColor: "bg-amber-50 hover:bg-amber-100",
   },
   {
     id: "veritabani-yonetimi",

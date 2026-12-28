@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import * as XLSX from "xlsx";
 import { v4 as uuidv4 } from "uuid";
+import { getCurrentUserId } from "@/lib/current-user";
+import {
+  createStudentMatcher,
+  resolvePaymentTarget,
+} from "@/lib/payment-matching";
+import { educationYearCoversPeriod } from "@/lib/staj-period";
 import {
   ExcelFormatDetector,
   ExcelFormatType,
@@ -10,28 +16,6 @@ import {
   ExcelAdapterFactory,
   enhanceMESEMColumnDetection,
 } from "@/lib/excel-format-adapters";
-
-// Enhanced Turkish character normalization function
-function normalizeTurkishText(text: string): string {
-  if (!text) return "";
-
-  return text
-    .replace(/İ/g, "I")
-    .replace(/ı/g, "i")
-    .replace(/Ğ/g, "G")
-    .replace(/ğ/g, "g")
-    .replace(/Ü/g, "U")
-    .replace(/ü/g, "u")
-    .replace(/Ş/g, "S")
-    .replace(/ş/g, "s")
-    .replace(/Ö/g, "O")
-    .replace(/ö/g, "o")
-    .replace(/Ç/g, "C")
-    .replace(/ç/g, "c")
-    .toLowerCase()
-    .trim()
-    .replace(/\s+/g, " ");
-}
 
 export async function POST(request: NextRequest) {
   try {
@@ -164,160 +148,82 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    // Fetch active internships for current education year
-    const activeStajlar = await prisma.staj.findMany({
-      where: {
-        educationYearId: activeEducationYear.id,
-        archived: false,
-      },
-      include: {
-        company: true,
-        teacher: true,
-      },
-      orderBy: {
-        status: "asc",
-      },
-    });
+    // Ödeme ayı geçmiş bir döneme ait olabilir; bu yüzden tüm yılların stajları alınır
+    const [allStajlar, allCompanies, educationYears, importedBy] =
+      await Promise.all([
+        prisma.staj.findMany({
+          select: {
+            id: true,
+            studentId: true,
+            companyId: true,
+            teacherId: true,
+            educationYearId: true,
+            startDate: true,
+            endDate: true,
+            terminationDate: true,
+            status: true,
+            company: { select: { name: true } },
+            teacher: { select: { name: true, surname: true } },
+            educationYear: { select: { year: true } },
+          },
+        }),
+        prisma.companyProfile.findMany({ select: { id: true, name: true } }),
+        prisma.egitimYili.findMany({ select: { id: true, year: true } }),
+        getCurrentUserId(),
+      ]);
 
-    type ActiveStajItem = (typeof activeStajlar)[0];
-    const stajMapByStudentId = new Map<string, ActiveStajItem>();
-    for (const staj of activeStajlar) {
-      if (!stajMapByStudentId.has(staj.studentId)) {
-        stajMapByStudentId.set(staj.studentId, staj);
-      }
+    const stajlarByStudent = new Map<string, typeof allStajlar>();
+    for (const staj of allStajlar) {
+      const list = stajlarByStudent.get(staj.studentId);
+      if (list) list.push(staj);
+      else stajlarByStudent.set(staj.studentId, [staj]);
     }
 
-    // Fetch companies for fallback
-    const allCompanies = await prisma.companyProfile.findMany({
-      select: { id: true, name: true },
-    });
+    const periodYearId =
+      educationYears.find((y) =>
+        educationYearCoversPeriod(y.year, monthOverride, yearOverride)
+      )?.id ?? activeEducationYear.id;
 
-    // Create lookup maps
-    type StudentItem = (typeof allStudents)[0];
-    const studentMapByTcNo = new Map<string, StudentItem>();
-    const studentMapByNumber = new Map<string, StudentItem>();
-    const studentMapByNormalizedName = new Map<string, StudentItem>();
-    const studentMapByCompressedName = new Map<string, StudentItem>();
-
-    for (const s of allStudents) {
-      if (s.tcNo && s.tcNo.trim()) {
-        const cleanTc = s.tcNo.replace(/\s+/g, "").trim();
-        studentMapByTcNo.set(cleanTc, s);
-      }
-
-      if (s.number && s.number.trim()) {
-        studentMapByNumber.set(s.number.trim(), s);
-      }
-
-      const normalizedFullName = normalizeTurkishText(`${s.name} ${s.surname}`);
-      if (!studentMapByNormalizedName.has(normalizedFullName)) {
-        studentMapByNormalizedName.set(normalizedFullName, s);
-      }
-      const compressedName = normalizedFullName.replace(/\s+/g, "");
-      if (!studentMapByCompressedName.has(compressedName)) {
-        studentMapByCompressedName.set(compressedName, s);
-      }
-    }
+    const findStudent = createStudentMatcher(allStudents);
 
     // Process each student from the Excel file
     for (const studentData of adapterResult.data) {
       try {
-        let student: StudentItem | null = null;
-
-        // 1. PRIMARY: Student number match
-        if (studentData.studentNo && studentData.studentNo.trim()) {
-          const studentNo = studentData.studentNo.trim();
-          if (studentMapByNumber.has(studentNo)) {
-            student = studentMapByNumber.get(studentNo) || null;
-          }
-        }
-
-        // 2. SECONDARY: Name-based matching
-        if (!student) {
-          const rawFullName = `${studentData.studentName} ${studentData.studentSurname}`.trim();
-          const normalizedName = normalizeTurkishText(rawFullName);
-          const compressedName = normalizedName.replace(/\s+/g, "");
-
-          // 2a. Exact match
-          if (studentMapByNormalizedName.has(normalizedName)) {
-            student = studentMapByNormalizedName.get(normalizedName) || null;
-          }
-          // 2b. Compressed match (ignoring whitespace variations)
-          else if (studentMapByCompressedName.has(compressedName)) {
-            student = studentMapByCompressedName.get(compressedName) || null;
-          }
-          // 2c. Word-set match (e.g. middle names or flipped word order)
-          else {
-            const searchWords = normalizedName.split(/\s+/).filter(Boolean);
-            if (searchWords.length >= 2) {
-              for (const s of allStudents) {
-                const dbWords = normalizeTurkishText(
-                  `${s.name} ${s.surname}`
-                ).split(/\s+/);
-                if (
-                  searchWords.every((w) =>
-                    dbWords.some((dw) => dw === w || dw.startsWith(w))
-                  )
-                ) {
-                  student = s;
-                  break;
-                }
-              }
-            }
-          }
-        }
-
-        // 3. FALLBACK: TC Number matching
-        if (
-          !student &&
-          studentData.studentTcNo &&
-          studentData.studentTcNo.trim()
-        ) {
-          const excelTc = studentData.studentTcNo.replace(/\s+/g, "").trim();
-          if (studentMapByTcNo.has(excelTc)) {
-            student = studentMapByTcNo.get(excelTc) || null;
-          }
-        }
+        const student = findStudent(studentData);
 
         if (!student) {
           const fullName = `${studentData.studentName} ${studentData.studentSurname}`;
           errors.push(
-            `Satır ${studentData.rowNumber}: Öğrenci bulunamadı (${fullName})`
+            `Satır ${studentData.rowNumber}: Öğrenci bulunamadı veya aynı adda birden fazla öğrenci var (${fullName})`
           );
           continue;
         }
 
-        // Connect to student's active internship (Staj)
-        const staj = stajMapByStudentId.get(student.id);
-        let companyId: string | null = staj?.companyId || null;
-        const stajId: string | null = staj?.id || null;
-        const teacherId: string | null = staj?.teacherId || null;
+        const target = resolvePaymentTarget({
+          stajlar: stajlarByStudent.get(student.id) ?? [],
+          companies: allCompanies,
+          companyName: studentData.companyName,
+          month: monthOverride,
+          year: yearOverride,
+        });
+
+        if (!target) {
+          errors.push(
+            `Satır ${studentData.rowNumber}: ${student.name} ${
+              student.surname
+            } için bu aya ait staj veya işletme bulunamadı${
+              studentData.companyName ? ` (${studentData.companyName})` : ""
+            }, ödeme aktarılmadı`
+          );
+          continue;
+        }
+
+        const { companyId, staj } = target;
+        const stajId = staj?.id ?? null;
+        const teacherId = staj?.teacherId ?? null;
         const teacherName = staj?.teacher
           ? `${staj.teacher.name} ${staj.teacher.surname}`
           : studentData.coordinatorTeacher || undefined;
-
-        // If no staj, try company matching by name
-        if (!companyId && studentData.companyName) {
-          const normComp = normalizeTurkishText(studentData.companyName);
-          const compMatch = allCompanies.find(
-            (c) =>
-              normComp.includes(normalizeTurkishText(c.name)) ||
-              normalizeTurkishText(c.name).includes(normComp)
-          );
-          if (compMatch) {
-            companyId = compMatch.id;
-          }
-        }
-
-        // Default company fallback
-        if (!companyId && allCompanies.length > 0) {
-          companyId = allCompanies[0].id;
-        }
-
-        if (!companyId) {
-          errors.push(`Satır ${studentData.rowNumber}: İşletme bulunamadı`);
-          continue;
-        }
 
         // Notes formatting
         const notes =
@@ -355,9 +261,10 @@ export async function POST(request: NextRequest) {
               amount: studentData.amount,
               importSource: file.name,
               importBatch,
-              companyId: companyId || existingPayment.companyId,
-              stajId: stajId || existingPayment.stajId,
-              teacherId: teacherId || existingPayment.teacherId,
+              companyId,
+              stajId,
+              teacherId,
+              educationYearId: staj?.educationYearId ?? periodYearId,
               studentNumber:
                 studentData.studentNo ||
                 student.number ||
@@ -389,7 +296,7 @@ export async function POST(request: NextRequest) {
             companyId,
             teacherId,
             stajId,
-            educationYearId: activeEducationYear.id,
+            educationYearId: staj?.educationYearId ?? periodYearId,
             month: monthOverride,
             year: yearOverride,
             amount: studentData.amount,
@@ -397,7 +304,7 @@ export async function POST(request: NextRequest) {
             status: "IMPORTED",
             importSource: file.name,
             importBatch,
-            importedBy: "admin",
+            importedBy,
             studentName: studentData.studentName,
             studentSurname: studentData.studentSurname,
             studentNumber: studentData.studentNo || student.number,
@@ -454,7 +361,7 @@ export async function POST(request: NextRequest) {
         totalRecords: adapterResult.totalRows,
         successCount,
         errorCount: errors.length,
-        errors: errors.slice(0, 10).map((error, index) => ({
+        errors: errors.map((error, index) => ({
           row: index + 2,
           field: "general",
           message: error,
